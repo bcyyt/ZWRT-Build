@@ -1,0 +1,24 @@
+# Default: treat everything as opaque (no eol conversion, safe for prebuilt)
+* -text
+
+# Text sources must always check out with LF (runtime scripts on Linux)
+*.sh text eol=lf
+*.lua text eol=lf
+*.htm text eol=lf
+*.json text eol=lf
+*.conf text eol=lf
+*.py text eol=lf
+*.version text eol=lf
+*.md text eol=lf
+Makefile text eol=lf
+*.mk text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.pub text eol=lf
+*.sysctl text eol=lf
+
+# Binaries: never touch
+*.ipk binary
+*.apk binary
+*.so binary
+*.png binary

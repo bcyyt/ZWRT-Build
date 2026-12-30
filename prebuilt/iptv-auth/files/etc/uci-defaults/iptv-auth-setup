@@ -1,0 +1,56 @@
+#!/bin/sh
+# iptv-auth first-boot setup: OTA URL, cron, pubkey, service enable
+
+OTA_URL='https://gitee.com/bcyyt/my-openwrt/raw/main/packages/iptv-auth/version.json'
+
+[ -f /etc/config/iptv-auth ] || {
+        touch /etc/config/iptv-auth
+        uci -q set iptv-auth.main=iptv-auth
+}
+
+uci -q set iptv-auth.main.ota_url="$OTA_URL"
+uci -q delete iptv-auth.main.update_mirror
+
+# r5：数据盘路径固化——UCI data_dir 未设时探测一次并写入（探测链第一优先级，
+# 固化后开机永不漂移，杜绝 /mnt/data 假数据盘空壳）
+if ! uci -q get iptv-auth.main.data_dir >/dev/null 2>&1; then
+        _dr="$(python3 /usr/bin/iptv-auth.py --data-root 2>/dev/null | head -n 1)"
+        case "$_dr" in
+                /mnt/*|/media/*) uci set iptv-auth.main.data_dir="$_dr" ;;
+        esac
+fi
+uci -q commit iptv-auth
+[ -f /etc/config/iptv-auth ] && chmod 600 /etc/config/iptv-auth
+
+if [ -f /usr/share/iptv-auth/my-openwrt.rsa.pub ]; then
+        mkdir -p /etc/apk/keys
+        cp /usr/share/iptv-auth/my-openwrt.rsa.pub /etc/apk/keys/my-openwrt.rsa.pub
+        chmod 644 /etc/apk/keys/my-openwrt.rsa.pub
+fi
+
+CRON_FILE=/etc/crontabs/root
+mkdir -p /etc/crontabs
+touch "$CRON_FILE"
+if ! grep -q 'iptv-auth-ota-check.sh' "$CRON_FILE" 2>/dev/null; then
+        echo '15 */12 * * * /usr/bin/iptv-auth-ota-check.sh >/dev/null 2>&1' >> "$CRON_FILE"
+fi
+if ! grep -q 'rtp2httpd-ota-check.sh' "$CRON_FILE" 2>/dev/null; then
+        echo '20 */12 * * * /usr/bin/rtp2httpd-ota-check.sh >/dev/null 2>&1' >> "$CRON_FILE"
+fi
+/etc/init.d/cron restart >/dev/null 2>&1 || true
+
+chmod 755 /etc/init.d/iptv-auth /usr/bin/iptv-auth.py \
+        /usr/bin/iptv-auth-ota.sh /usr/bin/iptv-auth-ota-check.sh \
+        /usr/bin/rtp2httpd-ota-check.sh /usr/bin/rtp2httpd-update.sh 2>/dev/null || true
+
+[ -x /etc/init.d/iptv-auth ] && /etc/init.d/iptv-auth enable 2>/dev/null || true
+
+# 全新安装（ROM 首启）后台补齐抓号依赖：tc-full/ip-full，网络就绪由脚本内部等待
+if [ -x /usr/bin/iptv-auth-deps.sh ]; then
+        ( sleep 20; /usr/bin/iptv-auth-deps.sh ) >/tmp/iptv-auth-deps.log 2>&1 &
+fi
+
+rm -f /tmp/luci-indexcache.*
+rm -rf /tmp/luci-modulecache/
+
+exit 0

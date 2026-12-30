@@ -1,0 +1,374 @@
+#!/bin/sh /etc/rc.common
+# iptv-auth - 中兴 IPTV 鉴权 + M3U 生成 + RTSP 回看代理
+# 统一管理 iptv-replayd、rtp2httpd 与 iptv-auth 三个进程实例
+USE_PROCD=1
+START=99
+STOP=10
+
+_protect_uci() {
+    [ -f /etc/config/iptv-auth ] && chmod 600 /etc/config/iptv-auth
+}
+
+# 开机延时启动：等待上游接口（IPTV 专线）获取 IP，避免鉴权失败
+# 仅影响开机自启，手动 start/restart 不延时
+boot() {
+    logger -t iptv-auth "开机延迟30秒启动，等待上游接口获取 IP"
+    ( sleep 30 && start ) &
+}
+
+# 统一下载入口（curl → uclient-fetch → wget）；fetch.sh 缺失时退回 uclient-fetch
+[ -f /usr/lib/iptv-auth/fetch.sh ] && . /usr/lib/iptv-auth/fetch.sh
+
+_r2h_get() {
+    # $1=URL $2=输出文件或 - $3=超时
+    if command -v iptv_fetch >/dev/null 2>&1; then
+        iptv_fetch "$1" "$2" "${3:-20}"
+    else
+        uclient-fetch -q -T "${3:-20}" -O "$2" "$1" 2>/dev/null
+    fi
+}
+
+# 首次启动自检：rtp2httpd 缺失时自动下载，uhttpd 2000 端口，rmem_max
+ensure_runtime() {
+    # 1. rtp2httpd 自检：r11 起随 iptv-auth 包分发（/usr/lib/iptv-auth/rtp2httpd-{arch}，
+    #    版本标记 rtp2httpd.version）。包内优先原子部署；包内无产物（armv7/旧版升级）
+    #    才走网络下载兜底。任何失败不阻断启动：直播代理缺失只影响直播，
+    #    鉴权/回看/EPG 照常运行。
+    _r2h_pkg_arch=$(uname -m 2>/dev/null)
+    case "$_r2h_pkg_arch" in
+        aarch64|arm64|armv8*) _r2h_pkg_arch=aarch64 ;;
+        mips)  # Linux mips 不分端序；ramips/mt7621 等小端平台按 DISTRIB_ARCH 归一为 mipsel_24kc
+            case "$(grep DISTRIB_ARCH /etc/openwrt_release 2>/dev/null | cut -d"'" -f2)" in
+                mipsel*) _r2h_pkg_arch=mipsel_24kc ;;
+            esac ;;
+    esac
+    _r2h_pkg="/usr/lib/iptv-auth/rtp2httpd-$_r2h_pkg_arch"
+    _r2h_cur=""
+    if [ -x /usr/bin/rtp2httpd ]; then
+        _r2h_cur=$(/usr/bin/rtp2httpd --help 2>&1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?' | head -1)
+    fi
+    if [ -x "$_r2h_pkg" ]; then
+        # 包内部署：仅当包内版本比已装新（或 /usr/bin 缺失）才替换——
+        # 手动用『检查官方源』升到更新版本时，包升级不会把它回退。
+        # 同文件系统 cp+mv = 原子替换；运行中旧进程持原 inode 不受影响。
+        _r2h_pkgver=$(cat /usr/lib/iptv-auth/rtp2httpd.version 2>/dev/null)
+        if [ -z "$_r2h_cur" ] || { [ -n "$_r2h_pkgver" ] && iptv_ver_newer "$_r2h_pkgver" "$_r2h_cur"; }; then
+            _r2h_new=/usr/bin/rtp2httpd.new.$$
+            if cp -f "$_r2h_pkg" "$_r2h_new" && chmod 755 "$_r2h_new" && \
+               "$_r2h_new" --help 2>&1 | grep -qE '[0-9]+\.[0-9]+\.[0-9]+'; then
+                mv -f "$_r2h_new" /usr/bin/rtp2httpd
+                chmod 755 /usr/bin/rtp2httpd
+                logger -t iptv-auth "rtp2httpd 已从包内部署 v${_r2h_pkgver:-unknown}（原 v${_r2h_cur:-无}）"
+            else
+                rm -f "$_r2h_new"
+                logger -t iptv-auth "包内 rtp2httpd 部署失败，保留现有二进制"
+            fi
+        fi
+    elif [ -z "$_r2h_cur" ]; then
+        _r2h_arch=$(grep DISTRIB_ARCH /etc/openwrt_release 2>/dev/null | cut -d"'" -f2)
+        [ -n "$_r2h_arch" ] || _r2h_arch=x86_64
+        case "$_r2h_arch" in
+            x86_64)   _r2h_bin="rtp2httpd-VER-x86_64" ;;
+            aarch64*) _r2h_bin="rtp2httpd-VER-aarch64" ;;
+            armv7*|arm*) _r2h_bin="rtp2httpd-VER-armv7" ;;
+            *)        _r2h_bin="" ;;
+        esac
+        if [ -z "$_r2h_bin" ]; then
+            logger -t iptv-auth "不支持的架构 $_r2h_arch，本仓库仅托管 x86_64/aarch64/armv7；跳过 rtp2httpd，其余功能继续启动"
+        else
+            logger -t iptv-auth "rtp2httpd 缺失，开始从本仓库下载自编译包..."
+            _r2h_mf="https://gitee.com/bcyyt/my-openwrt/raw/main/packages/rtp2httpd/version.json"
+            _r2h_ver=$(_r2h_get "$_r2h_mf" - 20 | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)
+            [ -z "$_r2h_ver" ] && _r2h_ver="3.17.2-r1"
+            _r2h_bin=$(echo "$_r2h_bin" | sed "s/VER/$_r2h_ver/")
+            _r2h_url="https://gitee.com/bcyyt/my-openwrt/raw/main/packages/rtp2httpd/${_r2h_bin}"
+            _r2h_tmp="/tmp/rtp2httpd.$$"
+            _r2h_get "$_r2h_url" "$_r2h_tmp" 60
+            if [ ! -s "$_r2h_tmp" ]; then
+                logger -t iptv-auth "rtp2httpd 下载失败: $_r2h_url（跳过直播代理，其余功能继续启动）"
+                rm -f "$_r2h_tmp"
+            else
+                chmod 755 "$_r2h_tmp"
+                if "$_r2h_tmp" --help 2>&1 | grep -qE '[0-9]+\.[0-9]+\.[0-9]+'; then
+                    mv -f "$_r2h_tmp" /usr/bin/rtp2httpd
+                    chmod 755 /usr/bin/rtp2httpd
+                    logger -t iptv-auth "rtp2httpd v$_r2h_ver 自编译包安装成功"
+                else
+                    logger -t iptv-auth "下载的 rtp2httpd 无法执行（架构不符或已损坏），跳过直播代理"
+                    rm -f "$_r2h_tmp"
+                fi
+            fi
+        fi
+    fi
+
+    # 2. 目录自检（数据盘根目录自动识别：UCI data_dir > /mnt/data 持久挂载
+    #    > 扫描持久块设备挂载 > 兜底 /tmp；结果写 /var/run 供 LuCI 读取）
+    DATA_ROOT=$(python3 /usr/bin/iptv-auth.py --data-root 2>/dev/null | head -n 1)
+    case "$DATA_ROOT" in
+        /[A-Za-z0-9._/-]*) : ;;
+        *) DATA_ROOT=/tmp ;;   # r5：探测偶发失败不再落 /mnt/data 假数据盘（空壳残留来源）
+    esac
+    mkdir -p "/var/run" "/www" /var/log/iptv-auth "$DATA_ROOT/iptv-auth/logs" "$DATA_ROOT/iptv-auth/www" "$DATA_ROOT/iptv-auth/logos"
+    printf '%s\n' "$DATA_ROOT" > /var/run/iptv-auth-dataroot
+    logger -t iptv-auth "数据盘根目录: $DATA_ROOT"
+
+    # 3. uhttpd 内容端口自检（r14：独立纯静态实例，docroot 指数据盘 www 目录）
+    #    设计：内容端口只服务台标/EPG/回看列表——不起 lua_prefix/cgi_prefix/ubus_prefix，
+    #    LuCI 管理界面在此端口彻底不可达（安全面收敛）；主 uhttpd（80）不掺和。
+    #    端口可在 LuCI 配置页更换（web_port），默认 2000。
+    #    迁移：旧版把 2000 加进主 uhttpd listen 的，移除并重启主 uhttpd。
+    if uci -q get uhttpd.main.listen_http 2>/dev/null | grep -q ":2000"; then
+        uci del_list uhttpd.main.listen_http='0.0.0.0:2000' >/dev/null 2>&1
+        uci del_list uhttpd.main.listen_http='[::]:2000' >/dev/null 2>&1
+        uci commit uhttpd
+        /etc/init.d/uhttpd restart >/dev/null 2>&1
+        logger -t iptv-auth "r14：主 uhttpd 已移除 2000 监听（转独立静态实例）"
+    fi
+    # 台标目录链进数据盘 www（URL :2000/logo/ 不变）
+    _logo_link="$DATA_ROOT/iptv-auth/www/logo"
+    if [ ! -L "$_logo_link" ]; then
+        rm -rf "$_logo_link" >/dev/null 2>&1
+        ln -s ../logos "$_logo_link" 2>/dev/null
+    fi
+    # 旧版在 /www 的软链清理（内容已由独立实例直接服务，80 上不再残留暴露）
+    for _old in /www/PL.xml /www/PL.xml.gz /www/LanReplay.m3u /www/WanReplay.m3u /www/logo; do
+        [ -L "$_old" ] && rm -f "$_old" 2>/dev/null
+    done
+
+    # 旧版 OTA 仍指向 GitHub/AtomGit 时，强制改到 Gitee 网页 raw（与台标同一格式）
+    _ota_now=$(uci -q get iptv-auth.main.ota_url 2>/dev/null)
+    case "$_ota_now" in
+        *githubusercontent.com*|*github.com/bcyyt/my-openwrt*|*atomgit.com*)
+            uci -q set iptv-auth.main.ota_url='https://gitee.com/bcyyt/my-openwrt/raw/main/packages/iptv-auth/version.json'
+            uci -q delete iptv-auth.main.update_mirror
+            uci -q commit iptv-auth
+            logger -t iptv-auth "ota_url 已从旧地址迁移到 Gitee"
+            ;;
+        "")
+            uci -q set iptv-auth.main.ota_url='https://gitee.com/bcyyt/my-openwrt/raw/main/packages/iptv-auth/version.json'
+            uci -q commit iptv-auth
+            ;;
+    esac
+
+    # 4. 旧默认把缓冲池 1048576 当成字节，实际是块数约 1.5GB；改为官方 16384（24MB）
+    old_pool=$(uci -q get iptv-auth.main.rtp2h_bufpool)
+    if [ "$old_pool" = "1048576" ]; then
+        uci -q set iptv-auth.main.rtp2h_bufpool='16384'
+        uci -q commit iptv-auth
+        logger -t iptv-auth "缓冲池已从 1048576 块调整为 16384（约 24MB）"
+    fi
+
+    # 5. UDP 接收缓冲由 net.core.rmem_max 决定：内核会把 SO_RCVBUF 加倍，
+    #    所以 rcvbuf = rmem_max / 2。rmem_max 只增不减，避免覆盖其他网络调优。
+    rmem_floor=8388608
+    rmem_cur=$(cat /proc/sys/net/core/rmem_max 2>/dev/null)
+    case "$rmem_cur" in
+        ''|*[!0-9]*) rmem_cur=0 ;;
+    esac
+    rmem_cfg=$(sed -n 's/^[[:space:]]*net\.core\.rmem_max[[:space:]]*=[[:space:]]*\([0-9][0-9]*\).*/\1/p' \
+        /etc/sysctl.conf /etc/sysctl.d/*.conf 2>/dev/null | sort -n | tail -1)
+    case "$rmem_cfg" in
+        ''|*[!0-9]*) rmem_cfg=0 ;;
+    esac
+    rmem_target=$rmem_floor
+    [ "$rmem_cfg" -gt "$rmem_target" ] && rmem_target=$rmem_cfg
+    [ "$rmem_cur" -gt "$rmem_target" ] && rmem_target=$rmem_cur
+    # Live value: raise only, never lower.
+    if [ "$rmem_cur" -lt "$rmem_target" ]; then
+        sysctl -w net.core.rmem_max="$rmem_target" >/dev/null 2>&1 || true
+    fi
+    # Persist only if no existing sysctl config already covers the target.
+    if [ "$rmem_cfg" -lt "$rmem_target" ]; then
+        mkdir -p /etc/sysctl.d
+        echo "net.core.rmem_max=$rmem_target" > /etc/sysctl.d/15-iptv-auth.conf
+    fi
+    rmem_eff=$(cat /proc/sys/net/core/rmem_max 2>/dev/null)
+    case "$rmem_eff" in
+        ''|*[!0-9]*) rmem_eff=$rmem_target ;;
+    esac
+    rcvbuf=$((rmem_eff / 2))
+    rcvbuf_old=$(uci -q get iptv-auth.main.rtp2h_rcvbuf)
+    if [ "$rcvbuf_old" != "$rcvbuf" ]; then
+        uci -q set iptv-auth.main.rtp2h_rcvbuf="$rcvbuf"
+        uci -q commit iptv-auth
+        logger -t iptv-auth "UDP 接收缓冲 ${rcvbuf_old:-未设置} -> $rcvbuf（rmem_max $rmem_eff）"
+    fi
+    logger -t iptv-auth "net.core.rmem_max=$rmem_eff（目标 $rmem_target），rtp2h_rcvbuf=$rcvbuf"
+
+    _protect_uci
+    return 0
+}
+
+start_service() {
+    _protect_uci
+    # 服务总开关：iptv-auth.main.enabled=0 时跳过启动（开机同理）
+    if [ "$(uci -q get iptv-auth.main.enabled)" = "0" ]; then
+        logger -t iptv-auth "服务已由总开关关闭，跳过启动"
+        return 0
+    fi
+
+    # 抓号占用 IPTV 口期间不启动鉴权与代理，避免和 br-stbsniff 抢口
+    if [ "$(uci -q get stbsniffer.main.enabled)" = "1" ]; then
+        logger -t iptv-auth "机顶盒抓号已启用，跳过鉴权与代理启动"
+        return 0
+    fi
+
+    # 首次启动自检（rtp2httpd 下载 + uhttpd 2000 端口 + rmem_max）
+    ensure_runtime || return 1
+
+    # 选了上游接口则写入专用策略表（不改主表、不加静态路由）
+    # 专线 DHCP 可能尚未拿到网关，短重试；后续 ifup 由 hotplug 再套一次
+    python3 /usr/bin/iptv-auth.py --apply-route >/dev/null 2>&1 || true
+    ( sleep 8; python3 /usr/bin/iptv-auth.py --apply-route >/dev/null 2>&1 ) &
+
+    # 直接从 UCI 读取 rtp2httpd 参数（单一数据源，避免中转文件陈旧或缺失）
+    local port iface workers rcvbuf bufpool verbose if_mcast if_fcc if_rtsp if_http extra replay_port replayd_bin r2h_token maxclients logo_rewrite _iface_dev
+    port=$(uci -q get iptv-auth.main.live_port); port=${port:-23234}
+    iface=$(uci -q get iptv-auth.main.upstream_interface)
+    # 上游口可能是 netifd 逻辑名或 x86 时代的 eth2；ARM（MT7986 等）上没有 eth2，
+    # 直接传给 rtp2httpd -i 会绑定失败。统一解析成真实 netdev，解析不出来就留空。
+    if [ -n "$iface" ]; then
+        _iface_dev=$(python3 /usr/bin/iptv-auth.py --upstream-dev "$iface" 2>/dev/null | head -n 1)
+        # 防御：解析结果必须是合法 netdev 名；解析器异常输出（如整行日志）
+        # 一律拒绝并留空（rtp2httpd 走系统主路由，不再绑坏接口）
+        case "$_iface_dev" in
+            [A-Za-z0-9._@:-]*) iface="$_iface_dev" ;;
+            *) iface="" ;;
+        esac
+        case "$iface" in
+            *" "*|*";"*|*"|"*) iface="" ;;
+        esac
+    fi
+    workers=$(uci -q get iptv-auth.main.rtp2h_workers); workers=${workers:-4}
+    maxclients=$(uci -q get iptv-auth.main.rtp2h_maxclients); maxclients=${maxclients:-5}
+    rcvbuf=$(uci -q get iptv-auth.main.rtp2h_rcvbuf); rcvbuf=${rcvbuf:-4194304}
+    bufpool=$(uci -q get iptv-auth.main.rtp2h_bufpool); bufpool=${bufpool:-16384}
+    verbose=$(uci -q get iptv-auth.main.rtp2h_verbose); verbose=${verbose:-3}
+    r2h_token=$(uci -q get iptv-auth.main.r2h_token)
+
+    # 上游接口（与原版 rtp2httpd 参数语义一致）：
+    # 全局 -i 与细分 -r 组播 / -f FCC / -t RTSP / -y HTTP 全部可留空；
+    # 留空 = 不传参数 = rtp2httpd 按系统主路由选出口
+    # 选了接口则 iptv-auth.py --apply-route 写 table 100，不改主表
+    if_mcast=$(uci -q get iptv-auth.main.rtp2h_if_multicast)
+    if_fcc=$(uci -q get iptv-auth.main.rtp2h_if_fcc)
+    if_rtsp=$(uci -q get iptv-auth.main.rtp2h_if_rtsp)
+    if_http=$(uci -q get iptv-auth.main.rtp2h_if_http)
+    # 兼容 2.1.1 的 @global 哨兵：视为留空（跟随全局）
+    [ "$iface" = "@global" ] && iface=""
+    [ "$if_mcast" = "@global" ] && if_mcast=""
+    [ "$if_fcc" = "@global" ] && if_fcc=""
+    [ "$if_rtsp" = "@global" ] && if_rtsp=""
+    [ "$if_http" = "@global" ] && if_http=""
+    extra=""
+    [ -n "$iface" ] && extra="$extra -i $iface"
+    [ -n "$if_mcast" ] && extra="$extra -r $if_mcast"
+    [ -n "$if_fcc" ] && extra="$extra -f $if_fcc"
+    [ -n "$if_rtsp" ] && extra="$extra -t $if_rtsp"
+    [ -n "$if_http" ] && extra="$extra -y $if_http"
+    # 访问令牌：配置后 rtp2httpd 拒绝不带 r2h-token 的请求（令牌不可含空格）
+    [ -n "$r2h_token" ] && extra="$extra -T $r2h_token"
+    # 外网 playlist.m3u 把 tvg-logo 主机名改成请求 Host（端口保持 2000）
+    logo_rewrite=$(uci -q get iptv-auth.main.logo_rewrite)
+    logo_rewrite=${logo_rewrite:-1}
+    if [ "$logo_rewrite" != "0" ]; then
+        if /usr/bin/rtp2httpd --help 2>&1 | grep -q rewrite-logo-host; then
+            extra="$extra --rewrite-logo-host"
+        fi
+    fi
+
+    # iptv-replayd：独立 C 回看 RTSP 代理（554），源站状态由 iptv-auth.py 落盘
+    # 包内按架构携带静态二进制，按 uname -m 选择实际路径
+    replay_port=$(uci -q get iptv-auth.main.replay_port); replay_port=${replay_port:-554}
+    case "$(uname -m)" in
+        x86_64|amd64)  replayd_bin=/usr/lib/iptv-auth/iptv-replayd-x86_64 ;;
+        aarch64|arm64) replayd_bin=/usr/lib/iptv-auth/iptv-replayd-aarch64 ;;
+        armv7*|armv6*|arm) replayd_bin=/usr/lib/iptv-auth/iptv-replayd-armv7 ;;
+        mips) case "$(grep DISTRIB_ARCH /etc/openwrt_release 2>/dev/null | cut -d"'" -f2)" in
+                mipsel*) replayd_bin=/usr/lib/iptv-auth/iptv-replayd-mipsel_24kc ;;
+                *)       replayd_bin="" ;;
+              esac ;;
+        *)             replayd_bin="" ;;
+    esac
+    if [ -n "$replayd_bin" ] && [ -x "$replayd_bin" ]; then
+        procd_open_instance "iptv-replayd"
+        procd_set_param command "$replayd_bin" -l "$replay_port"
+        # respawn <重置期> <间隔> <重试上限>：第三个参数 0 = 永不放弃，固定 5s 重启
+        procd_set_param respawn 3600 5 0
+        procd_set_param stdout 1
+        procd_set_param stderr 1
+        procd_close_instance
+    else
+        logger -t iptv-auth "iptv-replayd 二进制缺失或不支持架构 $(uname -m)，跳过回看代理"
+    fi
+
+    # r14：独立纯静态 uhttpd 实例（内容端口，台标/EPG/回看列表专用）
+    # 不挂 lua_prefix/cgi_prefix/ubus_prefix——LuCI 与 ubus 在此端口不可达，
+    # 与主 uhttpd（80，管理面）完全隔离；docroot 直接是数据盘 www 目录（core 生成的
+    # M3U/EPG 原生位置，无需 /www 软链中转），logo 经 www/logo 软链同源服务。
+    # 端口取 web_port（LuCI 可改，默认 2000）；与 80/554/直播端口冲突时仅告警。
+    _www_dir="$(cat /var/run/iptv-auth-dataroot 2>/dev/null)/iptv-auth/www"
+    web_port=$(uci -q get iptv-auth.main.web_port)
+    web_port=${web_port:-2000}
+    case "$web_port" in
+        ''|*[!0-9]*|0) web_port=2000 ;;
+    esac
+    if [ "$web_port" = "80" ] || [ "$web_port" = "$replay_port" ] || [ "$web_port" = "$port" ]; then
+        logger -t iptv-auth "警告：内容端口 $web_port 与管理/回看/直播端口冲突，uhttpd 实例可能绑定失败"
+    fi
+    [ -d "$_www_dir" ] && [ -x /usr/sbin/uhttpd ] && {
+        procd_open_instance "uhttpd2000"
+        procd_set_param command /usr/sbin/uhttpd -f -no_dirlist \
+            -p 0.0.0.0:$web_port -p [::]:$web_port \
+            -h "$_www_dir" \
+            -t 60 -T 30 -k 20 -A 1 -n 3 -N 100
+        procd_set_param respawn 3600 5 0
+        procd_close_instance
+    }
+
+    # 直播源放在 /www 之外，只给 rtp2httpd 读取；2000 端口只留回看列表
+    mkdir -p /etc/iptv-auth
+
+    # rtp2httpd：接口参数全部经 $extra 按词拆分追加（接口名不含空格）
+    # 二进制缺失（首次启动未联网/架构不支持）时跳过该实例，不影响鉴权与回看代理；
+    # 补齐后可执行 /etc/init.d/iptv-auth restart，或在配置页手动更新 rtp2httpd。
+    if [ -x /usr/bin/rtp2httpd ]; then
+        procd_open_instance "rtp2httpd"
+        procd_set_param command /usr/bin/rtp2httpd \
+            -l "$port" \
+            -w "$workers" \
+            -m "$maxclients" \
+            -v "$verbose" \
+            -s /status \
+            -B "$rcvbuf" \
+            -b "$bufpool" \
+            -M file:///etc/iptv-auth/Lan.m3u \
+            -I 0 \
+            --noconfig $extra
+        # respawn <重置期> <间隔> <重试上限>：第三个参数 0 = 永不放弃，固定 5s 重启
+        procd_set_param respawn 3600 5 0
+        procd_set_param stdout 1
+        procd_set_param stderr 1
+        procd_close_instance
+    else
+        logger -t iptv-auth "rtp2httpd 不存在，跳过直播代理实例（鉴权与回看代理继续运行）"
+    fi
+
+    # iptv-auth（鉴权 + 频道抓取 + M3U/EPG 生成 + RTSP 回看代理）
+    procd_open_instance "iptv-auth"
+    procd_set_param command python3 /usr/bin/iptv-auth.py
+    # respawn <重置期> <间隔> <重试上限>：第三个参数 0 = 永不放弃，固定 5s 重启
+    procd_set_param respawn 3600 5 0
+    procd_set_param stdout 1
+    procd_set_param stderr 1
+    procd_close_instance
+}
+
+stop_service() {
+    python3 /usr/bin/iptv-auth.py --clear-route >/dev/null 2>&1 || true
+}
+
+reload_service() {
+    stop
+    start
+}

@@ -1,0 +1,10 @@
+config main 'main'
+        # 启用后立即建桥并嗅探（配置页开关直接启停，不必另存）
+        option enabled '0'
+        # 网桥绑定接口，配置页多选。例如：
+        # list ports 'eth1'
+        # list ports 'eth2'
+        # 抓号策略：留空=auto（关学习+镜像聚合→经典镜像→直抓逐层自适应）。
+        # 可强制 learning|vlan|mirror|plain；r8 起自动记忆上次成功策略。
+        # option strategy ''
+        # 记忆存于 /etc/stbsniffer-strategy.mem（由程序自动维护，重启不丢）

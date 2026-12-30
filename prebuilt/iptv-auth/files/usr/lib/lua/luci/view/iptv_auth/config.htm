@@ -1,0 +1,1094 @@
+<%# config.htm — IPTV 鉴权与代理配置页（自定义模板，美化版）%>
+<%+header%>
+
+<%
+local sys = require "luci.sys"
+local pkg_ver_raw = sys.exec("apk list --installed 2>/dev/null | grep '^iptv-auth-' | head -1") or ""
+local pkg_ver = pkg_ver_raw:match("^iptv%-auth%-(%S+)%s") or ""
+if pkg_ver == "" then
+    pkg_ver_raw = sys.exec("opkg list-installed 2>/dev/null | grep '^iptv-auth ' | head -1") or ""
+    pkg_ver = pkg_ver_raw:match("%-%s+(%S+)") or "unknown"
+end
+local r2h_cur = sys.exec("/usr/bin/rtp2httpd --help 2>&1 | grep -oE '[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.]+)?' | head -1") or ""
+r2h_cur = r2h_cur:gsub("%s+", "")
+%>
+
+<script type="text/javascript">
+//<![CDATA[
+var BASE = '<%=luci.dispatcher.build_url("admin/services/iptv_auth")%>/';
+
+var cfgReady = false;
+// ===== 加载配置 =====
+function loadConfig() {
+    fetch(BASE + 'get_config', { credentials: 'same-origin' })
+        .then(function(r) { return r.json(); })
+        .then(function(d) {
+            if (!d || d.ok === false) { alert('加载配置失败'); return; }
+            cfgReady = true;
+            var fields = [
+                'iptv_server','epg_entry','userid','password','stbmac','stbua','authenticator','stbip','lasttermno',
+                'eds',
+                'usergroupnmb','epggroupnmb','usertoken','stbid',
+                'live_port','replay_port','web_port','r2h_token','upstream_interface',
+                'rtp2h_workers','rtp2h_maxclients','rtp2h_rcvbuf','rtp2h_bufpool',
+                'rtp2h_verbose','catchup_seek_window',
+'rtp2h_if_multicast','rtp2h_if_fcc','rtp2h_if_rtsp','rtp2h_if_http',
+            'filter_keywords','filter_keep','extra_channels','phoenix_scan_interval_days','interval','ota_url',
+                'wan_domain'
+            ];
+            for (var i = 0; i < fields.length; i++) {
+                var el = document.getElementById('cfg-' + fields[i]);
+                if (!el) continue;
+                var val = d[fields[i]] || '';
+                // 下拉字段：已保存值不在当前选项中时追加一项，避免选中丢失
+                if (el.tagName === 'SELECT' && val !== '') {
+                    var has = false;
+                    for (var k = 0; k < el.options.length; k++) {
+                        if (el.options[k].value === val) { has = true; break; }
+                    }
+                    if (!has) {
+                        var opt = document.createElement('option');
+                        opt.value = val;
+                        opt.textContent = val + '（当前配置，接口当前不存在）';
+                        el.appendChild(opt);
+                    }
+                }
+                el.value = val;
+            }
+            // 浏览器会把 *token* 输入框当密码管理目标，回填后再清成空
+            var tokenEl = document.getElementById('cfg-r2h_token');
+            var tokenVal = d.r2h_token || '';
+            if (tokenEl && tokenVal) {
+                tokenEl.value = tokenVal;
+                setTimeout(function() { tokenEl.value = tokenVal; }, 200);
+            }
+            var cseam = document.getElementById('cfg-catchup_seamless');
+            if (cseam) cseam.checked = d.catchup_seamless !== '0';
+            var pip = document.getElementById('cfg-filter_pip');
+            if (pip) pip.checked = d.filter_pip == '1' || d.filter_pip == 1;
+            var epg = document.getElementById('cfg-epg_enabled');
+            if (epg) epg.checked = d.epg_enabled == '1' || d.epg_enabled == 1;
+            var rpyM3u = document.getElementById('cfg-replay_m3u_enabled');
+            if (rpyM3u) rpyM3u.checked = d.replay_m3u_enabled !== '0';
+            var scanDays = document.getElementById('cfg-phoenix_scan_interval_days');
+            if (scanDays && !scanDays.value) scanDays.value = '7';
+            var logoRw = document.getElementById('cfg-logo_rewrite');
+            if (logoRw) logoRw.checked = d.logo_rewrite !== '0';
+        })
+        .catch(function(e) { alert('加载配置失败: ' + e); });
+}
+
+// ===== 上游接口下拉：加载本机网络接口列表（全局 + 细分专用，全部可留空） =====
+// 留空 = 不传参数 = rtp2httpd 按系统路由表（含静态路由）选出口；细分留空则跟随全局
+var IF_SELECTS = [
+    { id: 'cfg-upstream_interface', lead: [['留空（走系统主路由）', '']] },
+    { id: 'cfg-rtp2h_if_multicast', lead: [['留空（跟随全局上游接口）', '']] },
+    { id: 'cfg-rtp2h_if_fcc',       lead: [['留空（跟随全局上游接口）', '']] },
+    { id: 'cfg-rtp2h_if_rtsp',      lead: [['留空（跟随全局上游接口）', '']] },
+    { id: 'cfg-rtp2h_if_http',      lead: [['留空（跟随全局上游接口）', '']] }
+];
+function fillInterfaceSelect(sel, lead, list, failText) {
+    while (sel.options.length) sel.remove(0);
+    for (var j = 0; j < lead.length; j++) sel.add(new Option(lead[j][0], lead[j][1]));
+    if (!list || !list.length) {
+        sel.add(new Option(failText, '__fail__'));
+        return;
+    }
+    for (var i = 0; i < list.length; i++) {
+        var it = list[i];
+        var label = it.name;
+        if (it.ip) label += ' — ' + it.ip;
+        if (it.state && it.state !== 'up') label += '（' + it.state + '）';
+        sel.add(new Option(label, it.name));
+    }
+}
+function loadInterfaces() {
+    return fetch(BASE + 'interfaces', { credentials: 'same-origin' })
+        .then(function(r) { return r.json(); })
+        .then(function(list) {
+            for (var k = 0; k < IF_SELECTS.length; k++) {
+                var sel = document.getElementById(IF_SELECTS[k].id);
+                if (sel) fillInterfaceSelect(sel, IF_SELECTS[k].lead, list, '（未获取到接口列表）');
+            }
+        })
+        .catch(function(e) {
+            for (var k = 0; k < IF_SELECTS.length; k++) {
+                var sel = document.getElementById(IF_SELECTS[k].id);
+                if (sel) fillInterfaceSelect(sel, IF_SELECTS[k].lead, null, '（接口列表加载失败）');
+            }
+        });
+}
+
+// ===== 保存配置 =====
+// 鉴权相关字段均可手填；留空则由鉴权流程自动写回。保存缺失字段保持原值。
+function saveConfig() {
+    if (!cfgReady) { alert('配置尚未加载完成，请稍后再保存'); return; }
+    var data = {};
+    var textFields = [
+        'iptv_server','epg_entry','userid','password','stbmac','stbua','authenticator','stbip','lasttermno',
+        'eds',
+        'usergroupnmb','epggroupnmb','usertoken','stbid',
+        'live_port','replay_port','web_port','r2h_token','upstream_interface',
+        'rtp2h_workers','rtp2h_maxclients','rtp2h_rcvbuf','rtp2h_bufpool',
+        'rtp2h_verbose','catchup_seek_window',
+        'rtp2h_if_multicast','rtp2h_if_fcc','rtp2h_if_rtsp','rtp2h_if_http',
+            'filter_keywords','filter_keep','extra_channels','phoenix_scan_interval_days','interval','ota_url',
+                'wan_domain'
+            ];
+    for (var i = 0; i < textFields.length; i++) {
+        var el = document.getElementById('cfg-' + textFields[i]);
+        if (el) data[textFields[i]] = el.value.trim();
+    }
+    var pip = document.getElementById('cfg-filter_pip');
+    if (pip) data.filter_pip = pip.checked ? '1' : '0';
+    var epg = document.getElementById('cfg-epg_enabled');
+    if (epg) data.epg_enabled = epg.checked ? '1' : '0';
+    var rpyM3u = document.getElementById('cfg-replay_m3u_enabled');
+    if (rpyM3u) data.replay_m3u_enabled = rpyM3u.checked ? '1' : '0';
+    var cseam = document.getElementById('cfg-catchup_seamless');
+    if (cseam) data.catchup_seamless = cseam.checked ? '1' : '0';
+    var logoRw = document.getElementById('cfg-logo_rewrite');
+    if (logoRw) data.logo_rewrite = logoRw.checked ? '1' : '0';
+
+    // 基本校验
+    if (!data.upstream_interface) {
+        if (!confirm('上游接口留空：不绑专线策略表，rtp2httpd 按系统主路由选出口，确定保存？')) return;
+    }
+    if (data.live_port && (parseInt(data.live_port) < 1 || parseInt(data.live_port) > 65535)) {
+        alert('直播端口必须在 1-65535 之间'); return;
+    }
+    if (data.replay_port && (parseInt(data.replay_port) < 1 || parseInt(data.replay_port) > 65535)) {
+        alert('回看端口必须在 1-65535 之间'); return;
+    }
+    if (data.web_port && (parseInt(data.web_port) < 1 || parseInt(data.web_port) > 65535)) {
+        alert('内容端口必须在 1-65535 之间'); return;
+    }
+    if (data.web_port && (data.web_port == data.live_port || data.web_port == data.replay_port)) {
+        alert('内容端口不能与直播/回看端口相同'); return;
+    }
+    if (data.rtp2h_workers && (parseInt(data.rtp2h_workers) < 1 || parseInt(data.rtp2h_workers) > 16)) {
+        alert('工作线程数必须在 1-16 之间'); return;
+    }
+    if (data.rtp2h_maxclients && (parseInt(data.rtp2h_maxclients) < 1 || parseInt(data.rtp2h_maxclients) > 256)) {
+        alert('最大客户端数必须在 1-256 之间'); return;
+    }
+    if (data.rtp2h_verbose && (parseInt(data.rtp2h_verbose) < 0 || parseInt(data.rtp2h_verbose) > 4)) {
+        alert('日志级别必须在 0-4 之间'); return;
+    }
+    if (data.interval && (parseInt(data.interval) < 1 || parseInt(data.interval) > 24)) {
+        alert('执行间隔必须在 1-24 小时之间'); return;
+    }
+    if (data.phoenix_scan_interval_days && (parseInt(data.phoenix_scan_interval_days) < 1 || parseInt(data.phoenix_scan_interval_days) > 90)) {
+        alert('全量扫描间隔必须在 1-90 天之间'); return;
+    }
+    if (data.catchup_seek_window && (parseInt(data.catchup_seek_window) < 60 || parseInt(data.catchup_seek_window) > 86400)) {
+        alert('回看 Range Seek 窗口必须在 60-86400 秒之间'); return;
+    }
+    if (data.r2h_token && /\s/.test(data.r2h_token)) {
+        alert('访问令牌不能包含空格'); return;
+    }
+    if (data.stbmac) {
+        var macPlain = data.stbmac.replace(/[^0-9a-fA-F]/g, '');
+        if (macPlain.length !== 12) {
+            alert('盒子 MAC 格式不正确（应为 12 位十六进制，格式 AA:BB:CC:DD:EE:FF）');
+            return;
+        }
+        macPlain = macPlain.toUpperCase();
+        data.stbmac = macPlain.replace(/(.{2})(?=.)/g, '$1:');
+    }
+    if (data.eds && !/^https?:\/\//i.test(data.eds)) {
+        alert('EDS 必须是 http:// 或 https:// 地址'); return;
+    }
+    if (data.iptv_server && !/^https?:\/\//i.test(data.iptv_server)) {
+        alert('IPTV 鉴权服务器必须是 http:// 或 https:// 地址'); return;
+    }
+    if (data.epg_entry && !/^https?:\/\//i.test(data.epg_entry)) {
+        alert('EPG 入口必须是 http:// 或 https:// 地址'); return;
+    }
+
+    iptvSaveBtns(true, '保存中...');
+
+    var body = Object.keys(data).map(function(k) {
+        return encodeURIComponent(k) + '=' + encodeURIComponent(data[k]);
+    }).join('&');
+
+    fetch(BASE + 'save_config', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: body
+    })
+        .then(function(r) { return r.json(); })
+        .then(function(d) {
+            iptvSaveBtns(false, '保存并应用');
+            if (d.ok) {
+                alert(d.message || '配置已保存');
+            } else {
+                alert('保存失败: ' + (d.error || d.message || '未知错误'));
+            }
+        })
+        .catch(function(e) {
+            iptvSaveBtns(false, '保存并应用');
+            alert('请求失败: ' + e);
+        });
+}
+
+// 生成 32 位十六进制访问令牌（令牌不含空格与符号，可直接拼在 URL 上）
+function genR2hToken() {
+    var el = document.getElementById('cfg-r2h_token');
+    if (!el) return;
+    var bytes = new Uint8Array(16);
+    if (window.crypto && window.crypto.getRandomValues) {
+        window.crypto.getRandomValues(bytes);
+    } else {
+        for (var i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+    }
+    var s = '';
+    for (var j = 0; j < bytes.length; j++) s += ('0' + bytes[j].toString(16)).slice(-2);
+    el.value = s;
+}
+
+function scanExtraNow() {
+    if (!confirm('立即全量扫描补充频道？\n（先扫地址段，再核对已有频道；有新增则识别并加入）')) return;
+    var btn = document.getElementById('scan-extra-btn');
+    if (btn) { btn.disabled = true; btn.value = '扫描中...'; }
+    fetch(BASE + 'scan_extra_now', { credentials: 'same-origin' })
+        .then(function(r) { return r.json(); })
+        .then(function(d) {
+            if (btn) { btn.disabled = false; btn.value = '立即扫描'; }
+            alert(d.message || (d.ok ? '已触发扫描' : '触发失败'));
+        })
+        .catch(function(e) {
+            if (btn) { btn.disabled = false; btn.value = '立即扫描'; }
+            alert('请求失败: ' + e);
+        });
+}
+
+// ===== rtp2httpd 更新 =====
+function r2hEl(id) { return document.getElementById(id); }
+function r2hMsg(t, c) { var el = r2hEl('r2h-msg'); el.textContent = t || ''; el.style.color = c || '#888'; }
+function r2hButtons(check, update) { r2hEl('r2h-btn-check').disabled = !check; r2hEl('r2h-btn-update').disabled = !update; }
+r2hCmpVerRev = function(v) {
+    var m = /-r(\d+)/.exec(v || '');
+    return m ? parseInt(m[1], 10) : 0;
+};
+function r2hCmpVer(a, b) {
+    var pa = (a || '0').split('.'), pb = (b || '0').split('.');
+    for (var i = 0; i < 3; i++) {
+        var x = parseInt(pa[i] || '0', 10), y = parseInt(pb[i] || '0', 10);
+        if (x !== y) return x - y;
+    }
+    return r2hCmpVerRev(a) - r2hCmpVerRev(b);
+}
+function r2hCheck() {
+    r2hButtons(false, false);
+    r2hMsg('正在查询最新版本…');
+    fetch(BASE + 'rtp2httpd_check', { credentials: 'same-origin' })
+        .then(function(r) { return r.json(); })
+        .then(function(d) {
+            R2H.current = d.current; R2H.latest = d.latest;
+            if (d.error) { r2hMsg(d.error, '#c62828'); r2hButtons(true, false); return; }
+            r2hButtons(true, true);
+            var msg, color;
+            if (r2hCmpVer(d.latest, d.current) <= 0) {
+                msg = '仓库自编译已是 v' + d.current + '（如遇异常可点"立即更新"重装修复）';
+                color = '#2e7d32';
+            } else {
+                msg = '仓库有新自编译 v' + d.latest + '（当前 v' + d.current + '）';
+                color = '#f0ad4e';
+            }
+            if (d.official && r2hCmpVer(d.official, d.latest || d.current) > 0) {
+                msg += '。官方源已发布 v' + d.official + '，请及时编译：bash packaging/rtp2httpd/build.sh ' + d.official;
+                color = '#b45309';
+            } else if (d.official) {
+                msg += '。官方源 v' + d.official + ' 已同步';
+            }
+            r2hMsg(msg, color);
+        })
+        .catch(function(e) { r2hMsg('查询失败: ' + e, '#c62828'); r2hButtons(true, false); });
+}
+function r2hUpdate() {
+    var same = R2H.latest && r2hCmpVer(R2H.latest, R2H.current) <= 0;
+    var tip = same
+        ? '当前已是最新版本 v' + R2H.current + '，仍要重新下载并安装吗？（用于修复异常，直播约中断 5-8 秒）'
+        : '确认更新 rtp2httpd 到 v' + (R2H.latest || '最新') + '？更新期间直播约中断 5-8 秒';
+    if (!confirm(tip)) return;
+    r2hButtons(false, false);
+    r2hMsg('正在启动更新…');
+    var qs = R2H.latest ? ('?version=' + R2H.latest) : '?version=latest';
+    fetch(BASE + 'rtp2httpd_update' + qs, { credentials: 'same-origin' })
+        .then(function(r) { return r.json(); })
+        .then(function(d) {
+            if (!d.started) { r2hMsg(d.error || '启动失败', '#c62828'); r2hButtons(true, true); return; }
+            r2hPoll();
+        })
+        .catch(function(e) { r2hMsg('请求失败: ' + e, '#c62828'); r2hButtons(true, true); });
+}
+function r2hPoll() {
+    var idleCount = 0;
+    R2H.timer = setInterval(function() {
+        fetch(BASE + 'rtp2httpd_update_status', { credentials: 'same-origin' })
+            .then(function(r) { return r.json(); })
+            .then(function(d) {
+                r2hEl('r2h-detail').textContent = d.message || '';
+                if (d.state == 'running') {
+                    idleCount = 0;
+                    r2hMsg('更新进行中：' + (d.message || ''), '#888');
+                } else if (d.state == 'idle') {
+                    idleCount++;
+                    if (idleCount >= 3) {
+                        clearInterval(R2H.timer);
+                        r2hButtons(true, true);
+                        r2hMsg('更新失败：任务未能启动', '#c62828');
+                    } else {
+                        r2hMsg('正在启动更新任务…', '#888');
+                    }
+                } else {
+                    clearInterval(R2H.timer);
+                    r2hButtons(true, true);
+                    if (d.state == 'done') {
+                        r2hMsg('更新成功：' + (d.message || ''), '#2e7d32');
+                        if (d.version) {
+                            R2H.current = d.version;
+                            var verEl = document.querySelector('.iptv-r2h-ver');
+                            if (verEl) verEl.textContent = 'v' + d.version;
+                        }
+                    } else {
+                        r2hMsg('更新失败：' + (d.message || ''), '#c62828');
+                    }
+                }
+            })
+            .catch(function(e) {
+                clearInterval(R2H.timer);
+                r2hMsg('状态查询失败: ' + e, '#c62828');
+                r2hButtons(true, true);
+            });
+    }, 2000);
+}
+var R2H = { latest: '', current: '', timer: null };
+
+if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', function() {
+        loadInterfaces().then(loadConfig); r2hCheck(); iptvRestoreTab(); sniffInit();
+    });
+} else {
+    loadInterfaces().then(loadConfig); r2hCheck(); iptvRestoreTab(); sniffInit();
+}
+
+function iptvSaveBtns(disabled, text) {
+    ['save-btn', 'save-btn-2'].forEach(function(id) {
+        var b = document.getElementById(id);
+        if (!b) return;
+        b.disabled = disabled;
+        if (text) b.value = text;
+    });
+}
+
+function iptvShowTab(name) {
+    var tabs = document.querySelectorAll('.iptv-tab');
+    var i;
+    for (i = 0; i < tabs.length; i++) {
+        if (tabs[i].getAttribute('data-tab') === name) tabs[i].classList.add('is-on');
+        else tabs[i].classList.remove('is-on');
+    }
+    var panels = document.querySelectorAll('.iptv-panel');
+    for (i = 0; i < panels.length; i++) {
+        if (panels[i].id === 'iptv-panel-' + name) panels[i].classList.add('is-on');
+        else panels[i].classList.remove('is-on');
+    }
+    try { sessionStorage.setItem('iptv-config-tab', name); } catch (e) {}
+}
+
+function iptvRestoreTab() {
+    try {
+        var t = sessionStorage.getItem('iptv-config-tab');
+        if (t === 'account' || t === 'network' || t === 'channel' || t === 'advanced') iptvShowTab(t);
+    } catch (e) {}
+}
+
+var sniffPollTimer = null;
+var sniffFillSig = '';
+var sniffBusy = false;
+function sniffEsc(s) {
+    return String(s || '').replace(/[&<>"']/g, function(c) {
+        return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c];
+    });
+}
+function sniffPortChecked() {
+    var boxes = document.querySelectorAll('#sniff-ports input[type=checkbox]:checked');
+    var out = [];
+    for (var i = 0; i < boxes.length; i++) out.push(boxes[i].value);
+    return out;
+}
+function sniffBoxPassword(b) {
+    var pw = '';
+    (b.captures || []).forEach(function(c) { if (c.password) pw = c.password; });
+    if (!pw && b.itms_password) pw = b.itms_password;
+    return pw;
+}
+function sniffRenderPorts(ifaces, selected) {
+    var wrap = document.getElementById('sniff-ports');
+    if (!wrap) return;
+    wrap.innerHTML = '';
+    var sel = {};
+    (selected || []).forEach(function(p) { sel[p] = true; });
+    if (!ifaces || !ifaces.length) {
+        wrap.textContent = '未获取到网口';
+        return;
+    }
+    ifaces.forEach(function(it) {
+        var row = document.createElement('label');
+        row.className = 'iptv-check-row iptv-sniff-port';
+        var cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.value = it.name;
+        cb.checked = !!sel[it.name];
+        cb.onchange = function() { sniffPortsChanged(); };
+        var sp = document.createElement('span');
+        sp.textContent = it.ip ? (it.name + ' ' + it.ip) : it.name;
+        row.appendChild(cb);
+        row.appendChild(sp);
+        wrap.appendChild(row);
+    });
+}
+function sniffRenderBoxes(boxes) {
+    var tb = document.getElementById('sniff-boxes');
+    if (!tb) return;
+    tb.innerHTML = '';
+    var ips = Object.keys(boxes || {});
+    if (!ips.length) {
+        var empty = document.createElement('tr');
+        empty.innerHTML = '<td colspan="6" style="color:#888">暂无捕获。勾选网口后打开开关，把机顶盒和光猫 ITV 接到所选口，再重启机顶盒。</td>';
+        tb.appendChild(empty);
+        return;
+    }
+    ips.forEach(function(ip) {
+        var b = boxes[ip] || {};
+        var pw = sniffBoxPassword(b);
+        var tr = document.createElement('tr');
+        tr.innerHTML = '<td>' + sniffEsc(b.stbip || ip) + '</td><td>' + sniffEsc(b.userid || '—') + '</td><td>' +
+            sniffEsc(pw || '（等待鉴权）') + '</td><td>' + sniffEsc(b.stbid || '—') + '</td><td>' + sniffEsc(b.mac || '—') + '</td><td>' + sniffEsc(b.eds || '—') + '</td>';
+        tb.appendChild(tr);
+    });
+}
+function sniffMaybeFill(boxes) {
+    var sig = '';
+    Object.keys(boxes || {}).forEach(function(ip) {
+        var b = boxes[ip] || {};
+        sig += (b.userid || '') + '|' + (b.stbid || '') + '|' + (b.mac || '') + '|' + (b.ua || '') + '|' + sniffBoxPassword(b);
+        sig += '|' + (b.eds || '');
+    });
+    if (sig && sig !== sniffFillSig) {
+        sniffFillSig = sig;
+        loadConfig();
+    }
+}
+function sniffSetPoll(on) {
+    if (sniffPollTimer) { clearInterval(sniffPollTimer); sniffPollTimer = null; }
+    if (on) sniffPollTimer = setInterval(sniffRefresh, 8000);
+}
+function sniffShowBoxes(on, boxes) {
+    var table = document.getElementById('sniff-boxes-table');
+    if (table) table.style.display = on ? '' : 'none';
+    sniffRenderBoxes(on ? (boxes || {}) : {});
+}
+function sniffApplyStatus(d) {
+    var btn = document.getElementById('sniff-enabled');
+    var msg = document.getElementById('sniff-msg');
+    if (btn) btn.checked = !!d.enabled;
+    if (msg) {
+        msg.textContent = d.message || d.error || (d.enabled ? (d.running ? '抓号中' : '已启用') : '已关闭');
+        msg.style.color = d.ok === false ? '#c62828' : (d.running ? '#2e7d32' : '#64748b');
+    }
+    sniffSetPoll(!!d.enabled);
+    sniffShowBoxes(!!d.enabled, d.boxes);
+}
+function sniffApply(enabled) {
+    var btn = document.getElementById('sniff-enabled');
+    var msg = document.getElementById('sniff-msg');
+    var ports = sniffPortChecked();
+    if (sniffBusy) return;
+    if (enabled && !ports.length) {
+        if (btn) btn.checked = false;
+        if (msg) { msg.textContent = '请先勾选网口'; msg.style.color = '#c62828'; }
+        return;
+    }
+    if (btn) btn.disabled = true;
+    if (msg) { msg.textContent = enabled ? '正在启用…' : '正在关闭…'; msg.style.color = '#64748b'; }
+    if (!enabled) sniffShowBoxes(false);
+    sniffBusy = true;
+    var body = 'enabled=' + (enabled ? '1' : '0') + '&ports=' + encodeURIComponent(ports.join(','));
+    fetch(BASE + 'set_sniffer', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: body
+    })
+        .then(function(r) { return r.json(); })
+        .then(function(d) {
+            if (btn) btn.disabled = false;
+            sniffBusy = false;
+            sniffApplyStatus(d);
+            if (d.enabled && d.boxes) sniffMaybeFill(d.boxes);
+            if (!enabled) loadConfig();
+        })
+        .catch(function(e) {
+            if (btn) { btn.disabled = false; btn.checked = !enabled; }
+            sniffBusy = false;
+            if (msg) { msg.textContent = '请求失败: ' + e; msg.style.color = '#c62828'; }
+        });
+}
+function sniffToggle() {
+    var btn = document.getElementById('sniff-enabled');
+    sniffApply(!!(btn && btn.checked));
+}
+function sniffPortsChanged() {
+    var btn = document.getElementById('sniff-enabled');
+    if (btn && btn.checked) {
+        if (!sniffPortChecked().length) {
+            btn.checked = false;
+            sniffApply(false);
+            return;
+        }
+        sniffApply(true);
+    }
+}
+function sniffRefresh() {
+    fetch(BASE + 'get_sniffer', { credentials: 'same-origin' })
+        .then(function(r) { return r.json(); })
+        .then(function(d) {
+            if (!d || d.ok === false) return;
+            sniffShowBoxes(!!d.enabled, d.boxes);
+            if (d.enabled) sniffMaybeFill(d.boxes || {});
+            var btn = document.getElementById('sniff-enabled');
+            if (btn && !btn.disabled) btn.checked = !!d.enabled;
+            var msg = document.getElementById('sniff-msg');
+            if (msg) {
+                if (d.enabled) {
+                    msg.textContent = d.running ? '抓号中' : '已启用';
+                    msg.style.color = '#2e7d32';
+                } else {
+                    msg.textContent = '已关闭';
+                    msg.style.color = '#64748b';
+                }
+            }
+        })
+        .catch(function() {});
+}
+function sniffInit() {
+    fetch(BASE + 'get_sniffer', { credentials: 'same-origin' })
+        .then(function(r) { return r.json(); })
+        .then(function(d) {
+            if (!d || d.ok === false) return;
+            sniffRenderPorts(d.ifaces || [], d.ports || []);
+            sniffApplyStatus(d);
+            if (d.enabled) sniffMaybeFill(d.boxes || {});
+        })
+        .catch(function() {
+            var msg = document.getElementById('sniff-msg');
+            if (msg) { msg.textContent = '抓号状态加载失败'; msg.style.color = '#c62828'; }
+        });
+}
+//]]>
+</script>
+
+<style type="text/css">
+:root {
+    --iptv-primary: #4a90d9;
+    --iptv-primary-dark: #357abd;
+    --iptv-success: #2e7d32;
+    --iptv-error: #c62828;
+    --iptv-card-bg: #ffffff;
+    --iptv-border: #e2e8f0;
+    --iptv-text: #334155;
+    --iptv-muted: #64748b;
+    --iptv-label-bg: #f8fafc;
+}
+.iptv-page-header {
+    display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 10px;
+}
+.iptv-page-header h2 { margin: 0; }
+.iptv-ver-badge {
+    display: inline-block; background: linear-gradient(135deg, var(--iptv-primary), var(--iptv-primary-dark));
+    color: #fff; font-size: 12px; font-weight: 600; padding: 3px 12px; border-radius: 12px;
+    box-shadow: 0 2px 6px rgba(74,144,217,0.25); line-height: 1.6;
+}
+.iptv-header-actions { margin-left: auto; display: flex; gap: 8px; }
+
+.iptv-tabs {
+    display: flex; gap: 2px; margin: 0 0 12px;
+    border-bottom: 1px solid var(--iptv-border);
+}
+.iptv-tab {
+    appearance: none; background: none; border: 0;
+    padding: 8px 16px; font-size: 13px; font-weight: 600;
+    color: var(--iptv-muted); cursor: pointer;
+    border-bottom: 2px solid transparent; margin-bottom: -1px;
+}
+.iptv-tab.is-on { color: var(--iptv-primary); border-bottom-color: var(--iptv-primary); }
+.iptv-panel { display: none; }
+.iptv-panel.is-on { display: block; }
+.iptv-grid { display: flex; flex-direction: column; gap: 10px; }
+.iptv-hint { font-size: 12px; color: var(--iptv-muted); margin: 0 0 12px; line-height: 1.5; }
+.iptv-req { color: #c62828; }
+.iptv-section {
+    background: var(--iptv-card-bg);
+    border: 1px solid var(--iptv-border);
+    border-radius: 10px;
+    margin-bottom: 12px;
+    overflow: hidden;
+}
+.iptv-panel > .iptv-section:last-child { margin-bottom: 0; }
+.iptv-section-title-bar {
+    font-size: 13px; font-weight: 600; color: #475569;
+    padding: 10px 16px; border-bottom: 1px solid var(--iptv-border);
+    background: var(--iptv-label-bg);
+    display: flex; align-items: center; gap: 8px;
+}
+.iptv-section-title-bar::before {
+    content: ''; display: inline-block; width: 4px; height: 14px;
+    background: var(--iptv-primary); border-radius: 2px;
+}
+.iptv-section-body { padding: 12px 16px; }
+
+.iptv-field { display: flex; flex-direction: row; align-items: flex-start; margin: 0; }
+.iptv-field-label {
+    width: 148px; flex-shrink: 0; padding-top: 8px;
+    font-size: 13px; font-weight: 500; color: var(--iptv-muted);
+}
+.iptv-field-label small { display: block; font-weight: 400; color: #94a3b8; font-size: 11px; margin: 2px 0 0; }
+.iptv-field-input { flex: 1; }
+.iptv-field-input input[type="text"],
+.iptv-field-input input[type="number"],
+.iptv-field-input input[type="password"] {
+    width: 100%; max-width: 520px;
+    padding: 7px 10px; border: 1px solid var(--iptv-border);
+    border-radius: 6px; font-size: 13px; color: var(--iptv-text);
+    background: #fff; transition: border-color 0.2s, box-shadow 0.2s;
+    box-sizing: border-box;
+}
+.iptv-field-input input[type="text"]:focus,
+.iptv-field-input input[type="number"]:focus,
+.iptv-field-input input[type="password"]:focus {
+    border-color: var(--iptv-primary);
+    box-shadow: 0 0 0 3px rgba(74,144,217,0.1);
+    outline: none;
+}
+.iptv-field-input input[type="text"].iptv-long { max-width: 100%; }
+.iptv-field-input input[readonly] {
+    background: #f1f5f9; color: #64748b; cursor: not-allowed;
+}
+.iptv-field-input input[readonly]:focus {
+    border-color: var(--iptv-border); box-shadow: none;
+}
+.iptv-field-input input[type="number"] { max-width: 160px; }
+.iptv-field-input select {
+    width: 100%; max-width: 520px;
+    padding: 7px 10px; border: 1px solid var(--iptv-border);
+    border-radius: 6px; font-size: 13px; color: var(--iptv-text);
+    background: #fff; box-sizing: border-box;
+    transition: border-color 0.2s, box-shadow 0.2s;
+}
+.iptv-field-input select:focus {
+    border-color: var(--iptv-primary);
+    box-shadow: 0 0 0 3px rgba(74,144,217,0.1);
+    outline: none;
+}
+.iptv-if-hint { font-size: 11px; color: #94a3b8; margin-top: 4px; max-width: 420px; }
+
+.iptv-check-row {
+    display: flex; align-items: center; gap: 8px; padding-top: 2px;
+}
+.iptv-check-row input[type="checkbox"] {
+    width: 16px; height: 16px; cursor: pointer;
+    accent-color: var(--iptv-primary);
+}
+.iptv-check-row label { font-size: 13px; color: var(--iptv-text); cursor: pointer; }
+
+.iptv-info-note {
+    background: #f0f7ff; border: 1px solid #d0e3fa; border-radius: 8px;
+    padding: 8px 12px; margin: 0; font-size: 12px; color: #475569; line-height: 1.55;
+}
+
+.iptv-r2h-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.iptv-r2h-row input[type="text"] { flex: 1; min-width: 0; }
+.iptv-r2h-ver {
+    display: inline-block; background: #e3f2fd; color: #1565c0;
+    font-size: 12px; font-weight: 600; padding: 3px 10px; border-radius: 6px;
+}
+.iptv-btn {
+    padding: 6px 16px; border-radius: 6px; border: 1px solid var(--iptv-border);
+    font-size: 13px; cursor: pointer; transition: all 0.2s; background: #fff; color: var(--iptv-text);
+}
+.iptv-btn-primary { background: var(--iptv-primary); color: #fff; border-color: var(--iptv-primary); }
+.iptv-btn-primary:hover { background: var(--iptv-primary-dark); }
+.iptv-btn-danger { background: #fff; color: var(--iptv-error); border-color: #ffcdd2; }
+.iptv-btn-danger:hover { background: #ffebee; }
+.iptv-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+#r2h-msg { font-size: 13px; }
+#r2h-detail { margin-top: 8px; font-size: 12px; color: #94a3b8; }
+
+.iptv-footer-actions {
+    position: static;
+    display: flex; gap: 8px; justify-content: flex-end;
+    margin-top: 12px; padding: 10px 0;
+    background: var(--iptv-card-bg);
+    border-top: 1px solid var(--iptv-border);
+}
+</style>
+
+<style type="text/css">
+.iptv-sniff { margin-top: 18px; }
+.iptv-sniff-ports { display: flex; flex-wrap: wrap; gap: 8px 14px; padding-top: 4px; }
+.iptv-sniff-port { margin: 0; }
+.iptv-sniff-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.iptv-sniff-table th, .iptv-sniff-table td {
+    text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--iptv-border);
+    word-break: break-all;
+}
+.iptv-sniff-table th { color: var(--iptv-muted); font-weight: 600; background: var(--iptv-label-bg); }
+</style>
+
+<div class="iptv-page-header">
+    <h2><a id="content" name="content">鉴权与代理配置</a></h2>
+    <span class="iptv-ver-badge">v<%=pkg_ver%></span>
+    <div class="iptv-header-actions">
+        <input type="button" id="save-btn" class="iptv-btn iptv-btn-primary" value="保存并应用" onclick="saveConfig()" style="padding:7px 20px;font-size:13px;" />
+    </div>
+</div>
+
+<div class="iptv-tabs" role="tablist">
+    <button type="button" class="iptv-tab is-on" data-tab="account" onclick="iptvShowTab('account')">账号</button>
+    <button type="button" class="iptv-tab" data-tab="network" onclick="iptvShowTab('network')">网络</button>
+    <button type="button" class="iptv-tab" data-tab="channel" onclick="iptvShowTab('channel')">频道</button>
+    <button type="button" class="iptv-tab" data-tab="advanced" onclick="iptvShowTab('advanced')">高级</button>
+</div>
+
+<div class="iptv-panel is-on" id="iptv-panel-account">
+<div class="iptv-section">
+    <div class="iptv-section-title-bar">服务地址</div>
+    <div class="iptv-section-body">
+        <div class="iptv-hint">均可手填或留空。鉴权成功或机顶盒抓号成功后会自动写回账号、密码、STBID、MAC、UA、EDS。</div>
+        <div class="iptv-grid">
+            <div class="iptv-field">
+                <div class="iptv-field-label">EDS<small>发现 EPG 入口</small></div>
+                <div class="iptv-field-input"><input type="text" id="cfg-eds" /></div>
+            </div>
+            <div class="iptv-field iptv-span-2">
+                <div class="iptv-field-label">IPTV 鉴权服务器<small>门户地址</small></div>
+                <div class="iptv-field-input"><input type="text" id="cfg-iptv_server" class="iptv-long" /></div>
+            </div>
+            <div class="iptv-field iptv-span-2">
+                <div class="iptv-field-label">EPG 入口</div>
+                <div class="iptv-field-input"><input type="text" id="cfg-epg_entry" class="iptv-long" /></div>
+            </div>
+        </div>
+    </div>
+</div>
+<div class="iptv-section">
+    <div class="iptv-section-title-bar">账号与会话</div>
+    <div class="iptv-section-body">
+        <div class="iptv-grid">
+            <div class="iptv-field">
+                <div class="iptv-field-label">UserID</div>
+                <div class="iptv-field-input"><input type="text" id="cfg-userid" /></div>
+            </div>
+            <div class="iptv-field">
+                <div class="iptv-field-label">STBID<small>机顶盒序列号</small></div>
+                <div class="iptv-field-input"><input type="text" id="cfg-stbid" /></div>
+            </div>
+            <div class="iptv-field">
+                <div class="iptv-field-label">ITV 密码<small>现场生成 Authenticator</small></div>
+                <div class="iptv-field-input"><input type="text" id="cfg-password" autocomplete="off" /></div>
+            </div>
+            <div class="iptv-field">
+                <div class="iptv-field-label">盒子 MAC<small>留空用上游接口 MAC</small></div>
+                <div class="iptv-field-input"><input type="text" id="cfg-stbmac" /></div>
+            </div>
+            <div class="iptv-field iptv-span-2">
+                <div class="iptv-field-label">盒子 User-Agent<small>留空用 Mozilla/5.0</small></div>
+                <div class="iptv-field-input"><input type="text" id="cfg-stbua" class="iptv-long" /></div>
+            </div>
+            <div class="iptv-field">
+                <div class="iptv-field-label">StbIP</div>
+                <div class="iptv-field-input"><input type="text" id="cfg-stbip" /></div>
+            </div>
+            <div class="iptv-field iptv-span-2">
+                <div class="iptv-field-label">Authenticator</div>
+                <div class="iptv-field-input"><input type="text" id="cfg-authenticator" class="iptv-long" /></div>
+            </div>
+            <div class="iptv-field iptv-span-2">
+                <div class="iptv-field-label">UserToken</div>
+                <div class="iptv-field-input"><input type="text" id="cfg-usertoken" class="iptv-long" /></div>
+            </div>
+            <div class="iptv-field">
+                <div class="iptv-field-label">LastTermno</div>
+                <div class="iptv-field-input"><input type="text" id="cfg-lasttermno" /></div>
+            </div>
+            <div class="iptv-field">
+                <div class="iptv-field-label">UserGroupNMB</div>
+                <div class="iptv-field-input"><input type="text" id="cfg-usergroupnmb" /></div>
+            </div>
+            <div class="iptv-field">
+                <div class="iptv-field-label">EPGGroupNMB</div>
+                <div class="iptv-field-input"><input type="text" id="cfg-epggroupnmb" /></div>
+            </div>
+        </div>
+    </div>
+</div>
+</div>
+
+<div class="iptv-panel" id="iptv-panel-network">
+<div class="iptv-section">
+    <div class="iptv-section-title-bar">端口与上游</div>
+    <div class="iptv-section-body">
+        <div class="iptv-grid">
+            <div class="iptv-field">
+                <div class="iptv-field-label">直播端口<small>rtp2httpd</small></div>
+                <div class="iptv-field-input"><input type="number" id="cfg-live_port" placeholder="23234" min="1" max="65535" /></div>
+            </div>
+            <div class="iptv-field">
+                <div class="iptv-field-label">回看端口<small>RTSP 代理</small></div>
+                <div class="iptv-field-input"><input type="number" id="cfg-replay_port" placeholder="554" min="1" max="65535" /></div>
+            </div>
+            <div class="iptv-field">
+                <div class="iptv-field-label">内容端口<small>台标/EPG/回看列表·独立静态实例·IPv4+IPv6</small></div>
+                <div class="iptv-field-input"><input type="number" id="cfg-web_port" placeholder="2000" min="1" max="65535" /></div>
+            </div>
+            <div class="iptv-field iptv-span-2">
+                <div class="iptv-field-label">访问令牌<small>播放列表会自动附带 r2h-token</small></div>
+                <div class="iptv-field-input">
+                    <div class="iptv-r2h-row">
+                        <input type="text" id="cfg-r2h_token" placeholder="留空 = 不鉴权" autocomplete="new-password" data-lpignore="true" data-1p-ignore="true" data-form-type="other" spellcheck="false" />
+                        <input type="button" class="iptv-btn" value="随机生成" onclick="genR2hToken()" />
+                    </div>
+                </div>
+            </div>
+            <div class="iptv-field iptv-span-2">
+                <div class="iptv-field-label">上游接口<small>IPTV 专线，出站走该口 DHCP 网关</small></div>
+                <div class="iptv-field-input">
+                    <select id="cfg-upstream_interface">
+                        <option value="">正在读取接口列表…</option>
+                    </select>
+                </div>
+            </div>
+            <div class="iptv-field">
+                <div class="iptv-field-label">组播接口<small>RTP/UDP</small></div>
+                <div class="iptv-field-input"><select id="cfg-rtp2h_if_multicast"><option value="">正在读取接口列表…</option></select></div>
+            </div>
+            <div class="iptv-field">
+                <div class="iptv-field-label">FCC 接口<small>快速换台</small></div>
+                <div class="iptv-field-input"><select id="cfg-rtp2h_if_fcc"><option value="">正在读取接口列表…</option></select></div>
+            </div>
+            <div class="iptv-field">
+                <div class="iptv-field-label">RTSP 接口<small>回看；全局为外网口时选 br-lan</small></div>
+                <div class="iptv-field-input"><select id="cfg-rtp2h_if_rtsp"><option value="">正在读取接口列表…</option></select></div>
+            </div>
+            <div class="iptv-field">
+                <div class="iptv-field-label">HTTP 接口</div>
+                <div class="iptv-field-input"><select id="cfg-rtp2h_if_http"><option value="">正在读取接口列表…</option></select></div>
+            </div>
+        </div>
+        <div class="iptv-if-hint" style="margin-top:10px;">细分接口留空跟随上游；上游留空走系统路由。该口 DHCP DNS 只给本程序解析 EDS/EPG。</div>
+    </div>
+</div>
+</div>
+
+<div class="iptv-panel" id="iptv-panel-channel">
+<div class="iptv-section">
+    <div class="iptv-section-title-bar">频道与节目单</div>
+    <div class="iptv-section-body">
+        <div class="iptv-grid">
+            <div class="iptv-field">
+                <div class="iptv-field-label">过滤 PIP</div>
+                <div class="iptv-field-input">
+                    <div class="iptv-check-row">
+                        <input type="checkbox" id="cfg-filter_pip" />
+                        <label for="cfg-filter_pip">过滤画中画频道</label>
+                    </div>
+                </div>
+            </div>
+            <div class="iptv-field">
+                <div class="iptv-field-label">获取节目单</div>
+                <div class="iptv-field-input">
+                    <div class="iptv-check-row">
+                        <input type="checkbox" id="cfg-epg_enabled" />
+                        <label for="cfg-epg_enabled">自动抓取 EPG</label>
+                    </div>
+                </div>
+            </div>
+            <div class="iptv-field iptv-span-2">
+                <div class="iptv-field-label">过滤关键词<small>逗号分隔，含关键词的频道不进列表</small></div>
+                <div class="iptv-field-input"><input type="text" id="cfg-filter_keywords" class="iptv-long" placeholder="家庭理财,本地频道,导视..." /></div>
+            </div>
+            <div class="iptv-field iptv-span-2">
+                <div class="iptv-field-label">保留关键词<small>逗号分隔，例外白名单：命中过滤词但含保留词的频道保留</small></div>
+                <div class="iptv-field-input"><input type="text" id="cfg-filter_keep" class="iptv-long" placeholder="4K,卫视..." /></div>
+            </div>
+            <div class="iptv-field iptv-span-2">
+                <div class="iptv-field-label">补充频道<small>名称|组播:端口|分组，分号分隔</small></div>
+                <div class="iptv-field-input">
+                    <input type="text" id="cfg-extra_channels" class="iptv-long"
+                        placeholder="凤凰卫视中文台|239.93.5.31:8012|港澳台" />
+                </div>
+            </div>
+            <div class="iptv-field">
+                <div class="iptv-field-label">扫描间隔<small>天，1 ~ 90</small></div>
+                <div class="iptv-field-input">
+                    <input type="number" id="cfg-phoenix_scan_interval_days" placeholder="7" min="1" max="90" />
+                </div>
+            </div>
+            <div class="iptv-field">
+                <div class="iptv-field-label">立即扫描</div>
+                <div class="iptv-field-input">
+                    <input type="button" id="scan-extra-btn" class="iptv-btn iptv-btn-primary" value="立即扫描" onclick="scanExtraNow()" />
+                </div>
+            </div>
+            <div class="iptv-field">
+                <div class="iptv-field-label">执行间隔<small>小时，1 ~ 24</small></div>
+                <div class="iptv-field-input"><input type="number" id="cfg-interval" placeholder="10" min="1" max="24" /></div>
+            </div>
+            <div class="iptv-field">
+                <div class="iptv-field-label">Range Seek 窗口<small>秒，60 ~ 86400</small></div>
+                <div class="iptv-field-input"><input type="number" id="cfg-catchup_seek_window" placeholder="6900" min="60" max="86400" /></div>
+            </div>
+            <div class="iptv-field iptv-span-2">
+                <div class="iptv-field-label">无缝回看</div>
+                <div class="iptv-field-input">
+                    <div class="iptv-check-row">
+                        <input type="checkbox" id="cfg-catchup_seamless" />
+                        <label for="cfg-catchup_seamless">RTSP Range Seek 追到直播边缘后继续播</label>
+                    </div>
+                </div>
+            </div>
+            <div class="iptv-field iptv-span-2">
+                <div class="iptv-field-label">生成回看列表<small>关闭后不生成内网/外网回看 M3U（无令牌且端口共用，映射外网易被扫描）</small></div>
+                <div class="iptv-field-input">
+                    <div class="iptv-check-row">
+                        <input type="checkbox" id="cfg-replay_m3u_enabled" />
+                        <label for="cfg-replay_m3u_enabled">生成 LanReplay.m3u / WanReplay.m3u 回看列表</label>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+</div>
+
+<div class="iptv-panel" id="iptv-panel-advanced">
+<div class="iptv-section">
+    <div class="iptv-section-title-bar">rtp2httpd 参数</div>
+    <div class="iptv-section-body">
+        <div class="iptv-grid">
+            <div class="iptv-field">
+                <div class="iptv-field-label">工作线程<small>1 ~ 16</small></div>
+                <div class="iptv-field-input"><input type="number" id="cfg-rtp2h_workers" placeholder="4" min="1" max="16" /></div>
+            </div>
+            <div class="iptv-field">
+                <div class="iptv-field-label">最大客户端<small>1 ~ 256</small></div>
+                <div class="iptv-field-input"><input type="number" id="cfg-rtp2h_maxclients" placeholder="5" min="1" max="256" /></div>
+            </div>
+            <div class="iptv-field">
+                <div class="iptv-field-label">UDP 接收缓冲<small>自动取 rmem_max 一半</small></div>
+                <div class="iptv-field-input"><input type="number" id="cfg-rtp2h_rcvbuf" placeholder="4194304" readonly /></div>
+            </div>
+            <div class="iptv-field">
+                <div class="iptv-field-label">缓冲池<small>块，16384≈24MB</small></div>
+                <div class="iptv-field-input"><input type="number" id="cfg-rtp2h_bufpool" placeholder="16384" /></div>
+            </div>
+            <div class="iptv-field">
+                <div class="iptv-field-label">日志级别<small>0致命 ~ 4调试</small></div>
+                <div class="iptv-field-input"><input type="number" id="cfg-rtp2h_verbose" placeholder="3" min="0" max="4" /></div>
+            </div>
+        </div>
+    </div>
+</div>
+<div class="iptv-section">
+    <div class="iptv-section-title-bar">外网播放</div>
+    <div class="iptv-section-body">
+        <div class="iptv-grid">
+            <div class="iptv-field iptv-span-2">
+                <div class="iptv-field-label">外网域名/IP</div>
+                <div class="iptv-field-input"><input type="text" id="cfg-wan_domain" class="iptv-long" /></div>
+            </div>
+            <div class="iptv-field iptv-span-2">
+                <div class="iptv-field-label">台标改写</div>
+                <div class="iptv-field-input">
+                    <div class="iptv-check-row">
+                        <input type="checkbox" id="cfg-logo_rewrite" />
+                        <label for="cfg-logo_rewrite">按请求 Host 改写 playlist 台标地址，端口保持 2000</label>
+                    </div>
+                </div>
+            </div>
+        </div>
+        <div class="iptv-if-hint" style="margin-top:8px;">外网映射 <b>554</b>（回看）和 <b>2000</b>（台标/EPG/列表）。LuCI 仅内网 80。</div>
+    </div>
+</div>
+<div class="iptv-section">
+    <div class="iptv-section-title-bar">在线更新</div>
+    <div class="iptv-section-body">
+        <div class="iptv-grid">
+            <div class="iptv-field">
+                <div class="iptv-field-label">rtp2httpd</div>
+                <div class="iptv-field-input"><span class="iptv-r2h-ver">v<%=r2h_cur%></span></div>
+            </div>
+            <div class="iptv-field">
+                <div class="iptv-field-label">检查并更新</div>
+                <div class="iptv-field-input">
+                    <div class="iptv-r2h-row">
+                        <button type="button" class="iptv-btn iptv-btn-primary" id="r2h-btn-check" onclick="r2hCheck()" disabled>检查更新</button>
+                        <button type="button" class="iptv-btn" id="r2h-btn-update" onclick="r2hUpdate()" disabled>立即更新</button>
+                    </div>
+                    <div id="r2h-msg" style="margin-top:6px;">正在检查版本…</div>
+                    <div id="r2h-detail"></div>
+                </div>
+            </div>
+            <div class="iptv-field iptv-span-2">
+                <div class="iptv-field-label">iptv-auth OTA<small>version.json 完整 URL，检测与安装在状态页</small></div>
+                <div class="iptv-field-input">
+                    <input type="text" id="cfg-ota_url" class="iptv-long" placeholder="留空不检测" />
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+</div>
+
+<div class="iptv-footer-actions">
+    <input type="button" id="save-btn-2" class="iptv-btn iptv-btn-primary" value="保存并应用" onclick="saveConfig()" style="padding:7px 20px;font-size:13px;" />
+</div>
+
+<div class="iptv-sniff iptv-section">
+    <div class="iptv-section-title-bar">机顶盒抓号</div>
+    <div class="iptv-section-body">
+        <p class="iptv-hint">开关立即生效，不必点上方保存。启用后把所选网口组成临时网桥，随机更换 IPTV 口 MAC（避免与机顶盒冲突），并暂停鉴权与代理；关闭后拆桥并还原 MAC，下方捕获列表清空。抓到的账号、STBID、MAC、UA 会写进上方配置；抓号不会自动关闭，确认字段抓全后请手动关闭开关，关闭后将自动重启鉴权。</p>
+        <div class="iptv-grid">
+            <div class="iptv-field">
+                <div class="iptv-field-label">抓号开关</div>
+                <div class="iptv-field-input">
+                    <div class="iptv-check-row">
+                        <input type="checkbox" id="sniff-enabled" onchange="sniffToggle()" />
+                        <label for="sniff-enabled">启用抓号</label>
+                        <span id="sniff-msg" style="margin-left:8px;font-size:12px;color:#64748b;"></span>
+                    </div>
+                </div>
+            </div>
+            <div class="iptv-field">
+                <div class="iptv-field-label">网桥网口<small>机顶盒口 + 光猫 ITV 口</small></div>
+                <div class="iptv-field-input">
+                    <div id="sniff-ports" class="iptv-sniff-ports"></div>
+                </div>
+            </div>
+        </div>
+        <table class="iptv-sniff-table" id="sniff-boxes-table" style="margin-top:12px;display:none;">
+            <thead>
+                <tr><th>盒子 IP</th><th>UserID</th><th>ITV 密码</th><th>STBID</th><th>MAC</th><th>EDS</th></tr>
+            </thead>
+            <tbody id="sniff-boxes">
+                <tr><td colspan="6" style="color:#888">加载中…</td></tr>
+            </tbody>
+        </table>
+    </div>
+</div>
+
+<%+footer%>

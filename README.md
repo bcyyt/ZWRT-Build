@@ -35,7 +35,9 @@ ZWRT-Build/
 ├── files/                                  # 可选：覆盖到固件根目录的文件
 ├── prebuilt/                               # 预编译包：原始 APK + 解包后的本地包
 │   ├── Prism-RS-WZFX-2.0.0-r121.apk        #   Prism-RS 原始 APK（留档/更新来源）
-│   └── pig/                                #   本地包（Makefile + files/，编进固件）
+│   │                                       #   pig/：本地包（Makefile + files/，编进固件）
+│   ├── iptv-auth-2.3.81-r17-aarch64.ipk    #   iptv-auth 原始 ipk（留档/更新来源）
+│   │                                       #   iptv-auth/：本地包（Makefile + files/，编进固件）
 └── README.md
 ```
 
@@ -238,6 +240,7 @@ immortalwrt-<版本号>-<时间戳>-zte-zx279133-star_sg350h-initramfs.itb
 - **ZTE 光猫（机型默认）**：`luci-app-zte-pon`、`luci-app-zte-sqm`、`npu-qos`、`sqm-npu-policy`（NPU 硬件整形，Smart SQM v4，含 USB WAN 自动选择与热插拔）、`zte-pon-tools`、`zte-core`
 - **ZTE 专用功能**：`luci-app-zte-iptv` + `zte-iptv-omcproxy` + `zte-iptv-msd`（IPTV）、`luci-app-zte-oc`（ZX279133 / ZX279132 NPU / CCI / NPPT 频率控制，带 20 秒确认与自动回滚）、`luci-app-zmesh`（EasyMesh 管理，配合上游 `zte-meshd`）
 - **代理 / 网关**：`pig`（Prism-RS / WZFX 2.0.0-r121 预编译包：Concord 代理核心 + LuCI「Prism Rs」面板，已替换原来的 `luci-app-prism`）、`luci-app-lumen`（纯 C 轻量网关）、EasyTier（`easytier` + `luci-app-easytier`，来自 `packages.extra.conf`）
+- **IPTV 认证/直播**：`iptv-auth`（2.3.81-r17 aarch64 预编译：组播认证 + M3U/EPG + rtp2httpd 直播代理 + 回看 + STB 抓号 + OTA，详见下文「预编译插件」）
 - **端口映射**：`natmap` + `luci-app-natmap`（全锥型 NAT 下的 TCP/UDP 端口映射，来自上游 packages/luci feed）
 - **工具**：`luci-app-ttyd`（Web 终端）
 - **固件在线更新**：`luci-app-zwrt-update`（从 `cheneylaw/ZWRT-Build` 的 GitHub Releases 检测匹配当前机型的 sysupgrade 固件，校验 SHA-256 和镜像后在线刷入，默认保留配置）
@@ -247,6 +250,20 @@ immortalwrt-<版本号>-<时间戳>-zte-zx279133-star_sg350h-initramfs.itb
 - **中文界面**：`CONFIG_LUCI_LANG_zh_Hans=y`，已启用包的中文翻译自动编入；`files/etc/config/luci` 中 `lang` 为 `auto`，按浏览器语言自动选择
 
 完整清单在每次 Release 的 `packages-<机型>.txt` 附件里，可逐项核对。`plugins.conf` 中仍保留 ZeroTier、Lucky、FlowProxy、LXC、Docker、fwupdate、dae 等注释项，需要时取消注释并在 `packages.extra.conf` / `feeds.extra.conf` 补齐来源即可。
+
+### 预编译插件：iptv-auth（`prebuilt/iptv-auth`）
+
+基于 [bcyyt/my-openwrt](https://gitee.com/bcyyt/my-openwrt) 的 iptv-auth **2.3.81-r17（aarch64）** 重打包，workflow 会照 `prebuilt/pig` 同样的方式把它拷进源码树并编入固件：
+
+- 原始安装包：`prebuilt/iptv-auth-2.3.81-r17-aarch64.ipk`
+- 解包内容：`prebuilt/iptv-auth/files/`
+- 本地包定义：`prebuilt/iptv-auth/Makefile`，包名/版本与原包一致（`iptv-auth 2.3.81-r17`）
+- 功能：IPTV 组播认证 + M3U/EPG 生成 + rtp2httpd 直播代理 + 回看（内嵌 `iptv-replayd`）+ STB 抓号（tc mirred 端口镜像）+ OTA 更新检测
+- 运行依赖：`python3`、`ca-bundle`、`luci-base`；抓号依赖 `tc-full` / `ip-full`（已写入 DEPENDS 并在 `plugins.conf` 显式选中，`ip-full` 本就随固件编入）
+- 首刷初始化走 `files/etc/uci-defaults/iptv-auth-setup`；真机安装/升级走 Makefile 里的 postinst（移植自原 ipk control 层）
+- **仅限 aarch64 机型**：`pylib`、`rtp2httpd`、`iptv-replayd` 均取 aarch64 变体，本仓库 ZX279133 全系目标为 cortex-a53，不适用于其他架构
+
+**更新 iptv-auth 版本**：用新 `.ipk` 替换 `prebuilt/` 下的原始包 → 解包覆盖 `prebuilt/iptv-auth/files/` → 同步 `Makefile` 的 `PKG_VERSION` / `PKG_RELEASE`（postinst 有变更时一并移植）。
 
 ### 预编译插件：Prism-RS（`pig`）
 
@@ -304,3 +321,5 @@ Prism-RS（WZFX）只提供预编译 `.apk`，仓库用 `prebuilt/` 托管并在
 ---
 
 <sub>本仓库仅存放构建配置。固件按「原样」提供，不对任何设备损坏、数据丢失或法律风险负责。</sub>
+
+> AI生成

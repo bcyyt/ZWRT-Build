@@ -1,0 +1,26 @@
+#!/bin/sh
+[ "$ACTION" = ifup ] || [ "$ACTION" = ifupdate ] || exit 0
+[ -x /usr/bin/iptv-auth.py ] || exit 0
+[ "$(uci -q get stbsniffer.main.enabled)" = "1" ] && exit 0
+UPSTREAM=$(uci -q get iptv-auth.main.upstream_interface)
+[ -n "$UPSTREAM" ] || exit 0
+# 配的是 netifd 逻辑名时 INTERFACE 直接相等；配的是 netdev（ARM 上常见 lan3/eth1）
+# 时，接口上线事件的 DEVICE 可能带 VLAN 后缀（eth1.10），按前缀也认。
+MATCH=
+[ "$DEVICE" = "$UPSTREAM" ] && MATCH=1
+[ "$INTERFACE" = "$UPSTREAM" ] && MATCH=1
+case "$DEVICE" in "$UPSTREAM".*) MATCH=1 ;; esac
+[ -n "$MATCH" ] || exit 0
+# 上游口拿到地址但鉴权服务不在运行（拆桥后 DHCP 迟到、重启子壳被杀、
+# 服务崩溃等）：直接拉起服务兜底；服务活着则只打手动标志唤醒重跑。
+if ! pgrep -f "iptv-auth.py" >/dev/null 2>&1; then
+        /etc/init.d/iptv-auth start >/dev/null 2>&1 || true
+        exit 0
+fi
+python3 /usr/bin/iptv-auth.py --apply-route >/dev/null 2>&1 || true
+# ifup 上 touch regen（轻量重跑：鉴权+频道+M3U，EPG 增量）而非 runnow（强制全量
+# 8 天 EPG）。专线口 wan2/lan3 的 DHCP 租期 1 小时且运营商对 renew 回 NAK，
+# netifd 重建接口每小时触发一次 ifup——portal 会话随之被清，这里必须刷新鉴权
+# 与 M3U 保活（换台/新连接的 URL 才有效），但全量 EPG 没必要跟着每小时跑
+# （1040 条节目单请求），全量留给手动执行与 12 小时周期。
+[ "$ACTION" = ifup ] && touch /tmp/iptv-auth-regen
