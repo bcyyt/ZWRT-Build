@@ -1,0 +1,8 @@
+#!/bin/sh
+# vhusbd first-boot setup: fix exec bits, enable + start service.
+
+chmod 755 /etc/vhusbd/vhusbd /usr/sbin/vhusbd /etc/init.d/vhusbd 2>/dev/null
+
+[ -x /etc/init.d/vhusbd ] && /etc/init.d/vhusbd enable 2>/dev/null
+
+exit 0
