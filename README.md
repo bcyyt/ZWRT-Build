@@ -34,8 +34,8 @@ ZWRT-Build/
 ├── feeds.extra.conf                        # 可选：额外 feed
 ├── files/                                  # 可选：覆盖到固件根目录的文件
 ├── prebuilt/                               # 预编译包：原始 APK + 解包后的本地包
-│   ├── Prism-RS-WZFX-2.0.0-r121.apk        #   Prism-RS 原始 APK（留档/更新来源）
-│   │                                       #   pig/：本地包（Makefile + files/，编进固件）
+│   ├── luci-app-natfrp_3.1.9_arm64.ipk     #   SakuraFrp 启动器原始 ipk（留档/更新来源）
+│   │                                       #   luci-app-natfrp/：本地包（Makefile + files/，编进固件）
 │   ├── iptv-auth-2.3.81-r17-aarch64.ipk    #   iptv-auth 原始 ipk（留档/更新来源）
 │   │                                       #   iptv-auth/：本地包（Makefile + files/，编进固件）
 │   ├── luci-app-virtualhere_2.0.2_aarch64_cortex-a53.ipk  # VirtualHere 原始 ipk（留档）
@@ -240,8 +240,9 @@ immortalwrt-<版本号>-<时间戳>-zte-zx279133-star_sg350h-initramfs.itb
 插件清单以 `plugins.conf` 为准，当前实际启用的内容包括：
 
 - **ZTE 光猫（机型默认）**：`luci-app-zte-pon`、`luci-app-zte-sqm`、`npu-qos`、`sqm-npu-policy`（NPU 硬件整形，Smart SQM v4，含 USB WAN 自动选择与热插拔）、`zte-pon-tools`、`zte-core`
-- **ZTE 专用功能**：`luci-app-zte-iptv` + `zte-iptv-omcproxy` + `zte-iptv-msd`（IPTV）、`luci-app-zte-oc`（ZX279133 / ZX279132 NPU / CCI / NPPT 频率控制，带 20 秒确认与自动回滚）、`luci-app-zmesh`（EasyMesh 管理，配合上游 `zte-meshd`）
-- **代理 / 网关**：`pig`（Prism-RS / WZFX 2.0.0-r121 预编译包：Concord 代理核心 + LuCI「Prism Rs」面板，已替换原来的 `luci-app-prism`）、`luci-app-lumen`（纯 C 轻量网关）、EasyTier（`easytier` + `luci-app-easytier`，来自 `packages.extra.conf`）
+- **ZTE 专用功能**：`luci-app-zte-oc`（ZX279133 / ZX279132 NPU / CCI / NPPT 频率控制，带 20 秒确认与自动回滚）、`luci-app-zmesh`（EasyMesh 管理，配合上游 `zte-meshd`）
+- **代理 / 网关**：daed（`daed` + `luci-app-daed`，eBPF 透明代理，来自上游 packages/luci feed）
+- **内网穿透 / 远程访问**：Lucky（`lucky` + `luci-app-lucky`，反代/穿透/DDNS 一体化，来自 `packages.extra.conf`）、SakuraFrp 启动器（`luci-app-natfrp`，官方 CDN ipk 重打包，详见下文「预编译插件」）
 - **IPTV 认证/直播**：`iptv-auth`（2.3.81-r17 aarch64 预编译：组播认证 + M3U/EPG + rtp2httpd 直播代理 + 回看 + STB 抓号 + OTA，详见下文「预编译插件」）
 - **USB over IP**：`luci-app-virtualhere`（VirtualHere USB Server + LuCI 界面 + act/acthelper，详见下文「预编译插件」）
 - **端口映射**：`natmap` + `luci-app-natmap`（全锥型 NAT 下的 TCP/UDP 端口映射，来自上游 packages/luci feed）
@@ -256,7 +257,7 @@ immortalwrt-<版本号>-<时间戳>-zte-zx279133-star_sg350h-initramfs.itb
 
 ### 预编译插件：iptv-auth（`prebuilt/iptv-auth`）
 
-基于 [bcyyt/my-openwrt](https://gitee.com/bcyyt/my-openwrt) 的 iptv-auth **2.3.81-r17（aarch64）** 重打包，workflow 会照 `prebuilt/pig` 同样的方式把它拷进源码树并编入固件：
+基于 [bcyyt/my-openwrt](https://gitee.com/bcyyt/my-openwrt) 的 iptv-auth **2.3.81-r17（aarch64）** 重打包，workflow 会照其它 `prebuilt/` 包同样的方式把它拷进源码树并编入固件：
 
 - 原始安装包：`prebuilt/iptv-auth-2.3.81-r17-aarch64.ipk`
 - 解包内容：`prebuilt/iptv-auth/files/`
@@ -281,17 +282,18 @@ immortalwrt-<版本号>-<时间戳>-zte-zx279133-star_sg350h-initramfs.itb
 
 **更新版本**：替换 `prebuilt/` 下的留档 ipk → 解包覆盖 `prebuilt/luci-app-virtualhere/files/` → 同步 `Makefile` 的 `PKG_VERSION` / `PKG_RELEASE`。
 
-### 预编译插件：Prism-RS（`pig`）
+### 预编译插件：SakuraFrp 启动器（`prebuilt/luci-app-natfrp`）
 
-Prism-RS（WZFX）只提供预编译 `.apk`，仓库用 `prebuilt/` 托管并在每次构建时打进固件：
+[SakuraFrp](https://www.natfrp.com) 官方在 Nyatwork CDN 分发 OpenWrt 安装包（仓库 [natfrp/luci-app-natfrp](https://github.com/natfrp/luci-app-natfrp)），取其 **3.1.9**（完整版本串 `3.1.9-0.51.0-sakura-15.1`）的 `arm64` ipk 原样重打包编入固件：
 
-- 原始安装包：`prebuilt/Prism-RS-WZFX-2.0.0-r121.apk`
-- 解包内容：`prebuilt/pig/files/`（已去掉原包自带的 `lib/apk/packages/pig.list`）
-- 本地包定义：`prebuilt/pig/Makefile`，包名/版本与厂商 APK 一致（`pig 2.0.0-r121`），依赖 `curl`、`ca-bundle`
-- 构建时 workflow 的「追加预编译包」步骤会把 `prebuilt/<包名>/` 拷进源码树 `package/<包名>`，再由 `plugins.conf` 中的 `pig` 选中编入固件
-- 原 `luci-app-prism` 已从 `plugins.conf` 移除，避免两个代理面板/数据面同时存在
+- 留档：`prebuilt/luci-app-natfrp_3.1.9_arm64.ipk`
+- 内容：`natfrp-service`（守护进程，约 20MB）+ `natfrp-frpc`（穿透核心，约 17MB）+ LuCI `natfrp` 界面 + `/etc/init.d/natfrp`（procd，START=90，默认开机自启）
+- 依赖：`luci-compat`（已写入 DEPENDS）；安装后固件体积约增加 10~14 MiB（squashfs 压缩后），内存占用见官方文档（RAM < 256MiB 设备不建议用启动器，可改装 frpc）
+- 配置：`/etc/config/natfrp`（LuCI →「服务 → SakuraFrp」填访问密钥）
+- 首刷初始化：`files/etc/uci-defaults/natfrp-setup`；真机安装/升级走 Makefile postinst
+- **仅限 arm64/aarch64 机型**（本仓库 ZX279133 为 cortex-a53）；已移除的 Prism-RS（`pig`）/ Lumen / EasyTier / ZTE IPTV 专网组件不再编入
 
-**更新 Prism-RS 版本**：用新的 `.apk` 替换 `prebuilt/` 下的原始包 → 解包覆盖 `prebuilt/pig/files/`（同样排除 `lib/apk/packages/*.list`）→ 同步修改 `prebuilt/pig/Makefile` 的 `PKG_VERSION` / `PKG_RELEASE`。
+**更新版本**：到 `https://nya.globalslb.net/natfrp/client/launcher-openwrt/` 下载新版 `luci-app-natfrp_arm64.ipk` → 替换留档 → 解包覆盖 `prebuilt/luci-app-natfrp/files/` → 同步 `Makefile` 的 `PKG_VERSION`。
 
 ---
 

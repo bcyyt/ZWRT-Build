@@ -1,0 +1,9 @@
+#!/bin/sh
+# luci-app-natfrp first-boot setup: fix exec bits, enable service.
+
+chmod 755 /usr/bin/natfrp-service /usr/bin/natfrp-frpc /etc/init.d/natfrp 2>/dev/null
+
+[ -x /etc/init.d/natfrp ] && /etc/init.d/natfrp enable 2>/dev/null
+
+rm -f /tmp/luci-indexcache.*
+exit 0
