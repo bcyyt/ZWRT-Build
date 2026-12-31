@@ -599,7 +599,7 @@ jobs:
           cd "$BUILD_DIR/repo"
           echo "=== df -h ==="; df -h / /mnt || true
           echo "=== du ==="; du -sh build_dir dl staging_dir bin 2>/dev/null || true
-          echo "=== 产物 ==="; find bin/targets/zte/zx279133 -maxdepth 1 -type f -printf '%s\t%p\n' 2>/dev/null | sort -n || true
+          echo "=== 产物 ==="; find bin/targets/zte -maxdepth 2 -type f -printf '%s\t%p\n' 2>/dev/null | sort -n || true
 
       - name: 收集产物
         if: ${{ !inputs.check_only }}
@@ -612,7 +612,13 @@ jobs:
 
           mkdir -p upload
           shopt -s nullglob
-          files=(bin/targets/zte/zx279133/*.bin bin/targets/zte/zx279133/*.itb)
+          # G7615 lives under the zx279132 SUBTARGET after the 2026-12-31
+          # upstream restructure; map each device to its bin dir here.
+          SUBT=zx279133
+          case "$DEVICE" in
+            zte_g7615|zte_g7615-nowifi) SUBT=zx279132 ;;
+          esac
+          files=(bin/targets/zte/$SUBT/*.bin bin/targets/zte/$SUBT/*.itb)
           if [ ${#files[@]} -eq 0 ]; then
             echo "::error::未找到固件产物，编译可能未真正完成"; exit 1
           fi
@@ -631,7 +637,7 @@ jobs:
             esac
           done
 
-          for f in bin/targets/zte/zx279133/*.manifest bin/targets/zte/zx279133/*.sha256sums; do
+          for f in bin/targets/zte/$SUBT/*.manifest bin/targets/zte/$SUBT/*.sha256sums; do
             [ -f "$f" ] && cp -v "$f" upload/
           done
           cp .config "upload/config-${DEVICE}.txt"
