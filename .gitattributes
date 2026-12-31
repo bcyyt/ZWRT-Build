@@ -22,3 +22,6 @@ Makefile text eol=lf
 *.apk binary
 *.so binary
 *.png binary
+
+# Patches must stay byte-exact (unified diff context)
+*.patch text eol=lf

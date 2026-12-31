@@ -33,6 +33,8 @@ ZWRT-Build/
 ├── packages.extra.conf                     # 上游没有、需要从 GitHub 拉源码的包
 ├── feeds.extra.conf                        # 可选：额外 feed
 ├── files/                                  # 可选：覆盖到固件根目录的文件
+├── patches/                               # 可选：拉取上游源码后、feeds 安装前应用的 unified diff
+│   └── 0001-nnp-epon-llid0-gem0.patch      #   nnp 驱动：EPON LLID 0 修复（见 fxfall/ZWRT#825）
 ├── prebuilt/                               # 预编译包：原始 APK + 解包后的本地包
 │   ├── luci-app-natfrp_3.1.9_arm64.ipk     #   SakuraFrp 启动器原始 ipk（留档/更新来源）
 │   │                                       #   luci-app-natfrp/：本地包（Makefile + files/，编进固件）
@@ -281,6 +283,16 @@ immortalwrt-<版本号>-<时间戳>-zte-zx279133-star_sg350h-initramfs.itb
 - USB 内核栈（`kmod-usb-*`）为本目标默认特性（`FEATURES+=usb`、默认包含 `kmod-usb-storage`），无需额外依赖；无 USB 口机型编入无害，只是无设备可共享
 
 **更新版本**：替换 `prebuilt/` 下的留档 ipk → 解包覆盖 `prebuilt/luci-app-virtualhere/files/` → 同步 `Makefile` 的 `PKG_VERSION` / `PKG_RELEASE`。
+
+### 本地补丁机制（`patches/`）
+
+仓库根目录 `patches/*.patch`（unified diff，`a/`→`b/` 路径）在每台机型 job 拉取上游源码后、feeds 安装前，由 workflow 的「注入本地补丁」步骤用 `git apply` 依次打进源码树：
+
+- 能干净应用：`[OK] applied`，进入编译；产物固件自然带上修复
+- 无法应用（上游已修复或上下文变化）：打 `::warning` 跳过，不阻断构建 —— 上游同步了修复后可删除补丁
+- 无 patches/ 目录或为空：步骤静默跳过
+
+**当前补丁**：`0001-nnp-epon-llid0-gem0.patch` —— 上游 7b7ee25c vendor nnp 驱动时在 `nnp_compile_sdt4_nh()` 带入了 `pon_gem_id == 0U` 误杀校验（上游 issue [fxfall/ZWRT#825](https://github.com/fxfall/ZWRT/issues/825)）：10G-EPON 下 ONU 落在 LLID index 0 时 gem/llid 字段合法为 0，却被拒 -EINVAL，导致所有 WiFi→PON 流硬件卸载失败（hw=0）。修复：去掉该条校验（ITU-PON 的 gem 0 已在 `nnp_pon_resolve_offload_uplink()` 用 -EAGAIN 拦截，此处不重复拒绝）。上游合并官方修复后此补丁会自动跳过，届时可删除。
 
 ### 预编译插件：SakuraFrp 启动器（`prebuilt/luci-app-natfrp`）
 
