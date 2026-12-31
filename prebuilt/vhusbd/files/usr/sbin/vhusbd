@@ -1,4 +1,0 @@
-#!/bin/sh
-# vhusbd wrapper: real binary lives in /etc/vhusbd so the auto-generated
-# config.ini stays under /etc and survives sysupgrade (default keep list).
-exec /etc/vhusbd/vhusbd "$@"

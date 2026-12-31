@@ -1,0 +1,99 @@
+#!/bin/sh /etc/rc.common
+START=99
+VHUSBD_LOG_FILE="/tmp/vhusbd.log"
+ACT_FLAG_FILE="/var/run/acthelper_ran"
+ACT_SCRIPT="/usr/bin/acthelper"
+VHUSBD_PORT=7575
+VHUSBD_CONFIG="/etc/config/vhusbdconfig"
+
+check_and_add_config() {
+    ! grep -q "AutoAttachToKernel=1" "$VHUSBD_CONFIG" && {
+        echo "AutoAttachToKernel=1" >> "$VHUSBD_CONFIG"
+        logger -t vhusbd "已添加 AutoAttachToKernel=1 到 $VHUSBD_CONFIG"
+    }
+}
+
+add_firewall_rule() {
+    local rule_name="virtualhere_port_$VHUSBD_PORT"
+    local existing_rule=$(uci get firewall."$rule_name" 2>/dev/null)
+    if [ -z "$existing_rule" ]; then
+        uci -q delete firewall."$rule_name"
+        uci set firewall."$rule_name"=rule
+        uci set firewall."$rule_name".target=ACCEPT
+        uci set firewall."$rule_name".proto=tcp
+        uci set firewall."$rule_name".src=wan
+        uci set firewall."$rule_name".dest_port="$VHUSBD_PORT"
+        uci set firewall."$rule_name".name="VirtualHere Port $VHUSBD_PORT"
+        uci commit firewall
+        /etc/init.d/firewall reload
+        logger -t vhusbd "防火墙规则添加成功"
+    else
+        logger -t vhusbd "防火墙规则已存在，跳过添加"
+    fi
+}
+
+remove_firewall_rule() {
+    local rule_name="virtualhere_port_$VHUSBD_PORT"
+    uci -q delete firewall."$rule_name"
+    uci commit firewall
+    /etc/init.d/firewall reload
+    logger -t vhusbd "防火墙规则删除成功"
+}
+
+start_instance() {
+    local cfg="$1"
+    local enabled
+    local ext_access=$(uci get vhusbd."$cfg".ExtAccess 2>/dev/null)
+    [ -z "$ext_access" ] && ext_access=0
+    config_get_bool enabled "$cfg" 'enabled' 0
+    [ "$enabled" -eq 1 ] || return 0
+    vhusbd -b -c "$VHUSBD_CONFIG" -r "$VHUSBD_LOG_FILE" || {
+        logger -t vhusbd "错误: VirtualHere 服务启动失败"
+        return 1
+    }
+    [ "$ext_access" -eq 1 ] && add_firewall_rule || logger -t vhusbd "VirtualHere的外部访问已禁用，跳过防火墙规则添加"
+}
+
+start() {
+    logger -t vhusbd "正在启动 VirtualHere 服务"
+    rm -f /tmp/act.log "$VHUSBD_LOG_FILE" "$ACT_FLAG_FILE"
+    check_and_add_config
+    config_load 'vhusbd'
+    config_foreach start_instance vhusbd
+    [ -f "$VHUSBD_LOG_FILE" ] && {
+        local line_count=0
+        while [ "$line_count" -lt 3 ]; do
+            logger -t vhusbd "检测服务端激活状态"
+            sleep 5
+            line_count=$(wc -l < "$VHUSBD_LOG_FILE")
+        done
+        grep -q "Invalid License" "$VHUSBD_LOG_FILE" && {
+            [ -f "$ACT_FLAG_FILE" ] || {
+                [ -x "$ACT_SCRIPT" ] || {
+                    logger -t vhusbd "错误: 激活脚本 $ACT_SCRIPT 没有执行权限"
+                    return
+                }
+                "$ACT_SCRIPT" || logger -t vhusbd "错误: 激活脚本执行失败"
+                touch "$ACT_FLAG_FILE"
+                logger -t vhusbd "激活脚本执行成功"
+            }
+        } || logger -t vhusbd "服务端已激活"
+    } || logger -t vhusbd "错误: 日志文件 $VHUSBD_LOG_FILE 未生成"
+    logger -t vhusbd "启动完成"
+}
+
+stop() {
+    logger -t vhusbd "正在停止 VirtualHere 服务"
+    local ext_access=$(uci get vhusbd.@vhusbd[0].ExtAccess 2>/dev/null)
+    [ -z "$ext_access" ] && ext_access=0
+    local rule_name="virtualhere_port_$VHUSBD_PORT"
+    local existing_rule=$(uci get firewall."$rule_name" 2>/dev/null)
+    if [ "$ext_access" -eq 0 ] && [ -n "$existing_rule" ]; then
+        remove_firewall_rule
+    fi
+    killall -9 vhusbd 2>/dev/null && {
+        [ -x "$ACT_SCRIPT" ] && {
+            "$ACT_SCRIPT" || logger -t vhusbd "错误: 停止时执行激活脚本失败"
+        }
+    } || logger -t vhusbd "错误: 停止 vhusbd 进程失败"
+}    

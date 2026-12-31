@@ -1,0 +1,5 @@
+
+config vhusbd
+	option enabled '1'
+	option ExtAccess '1'
+

@@ -38,7 +38,8 @@ ZWRT-Build/
 │   │                                       #   pig/：本地包（Makefile + files/，编进固件）
 │   ├── iptv-auth-2.3.81-r17-aarch64.ipk    #   iptv-auth 原始 ipk（留档/更新来源）
 │   │                                       #   iptv-auth/：本地包（Makefile + files/，编进固件）
-│   │                                       #   vhusbd/：VirtualHere USB Server（官方 arm64/A53 二进制原样编入）
+│   ├── luci-app-virtualhere_2.0.2_aarch64_cortex-a53.ipk  # VirtualHere 原始 ipk（留档）
+│   │                                       #   luci-app-virtualhere/：本地包（Makefile + files/，编进固件）
 └── README.md
 ```
 
@@ -242,7 +243,7 @@ immortalwrt-<版本号>-<时间戳>-zte-zx279133-star_sg350h-initramfs.itb
 - **ZTE 专用功能**：`luci-app-zte-iptv` + `zte-iptv-omcproxy` + `zte-iptv-msd`（IPTV）、`luci-app-zte-oc`（ZX279133 / ZX279132 NPU / CCI / NPPT 频率控制，带 20 秒确认与自动回滚）、`luci-app-zmesh`（EasyMesh 管理，配合上游 `zte-meshd`）
 - **代理 / 网关**：`pig`（Prism-RS / WZFX 2.0.0-r121 预编译包：Concord 代理核心 + LuCI「Prism Rs」面板，已替换原来的 `luci-app-prism`）、`luci-app-lumen`（纯 C 轻量网关）、EasyTier（`easytier` + `luci-app-easytier`，来自 `packages.extra.conf`）
 - **IPTV 认证/直播**：`iptv-auth`（2.3.81-r17 aarch64 预编译：组播认证 + M3U/EPG + rtp2httpd 直播代理 + 回看 + STB 抓号 + OTA，详见下文「预编译插件」）
-- **USB over IP**：`vhusbd`（VirtualHere USB Server，官方 arm64/A53 静态预编译，详见下文「预编译插件」）
+- **USB over IP**：`luci-app-virtualhere`（VirtualHere USB Server + LuCI 界面 + act/acthelper，详见下文「预编译插件」）
 - **端口映射**：`natmap` + `luci-app-natmap`（全锥型 NAT 下的 TCP/UDP 端口映射，来自上游 packages/luci feed）
 - **工具**：`luci-app-ttyd`（Web 终端）
 - **固件在线更新**：`luci-app-zwrt-update`（从 `cheneylaw/ZWRT-Build` 的 GitHub Releases 检测匹配当前机型的 sysupgrade 固件，校验 SHA-256 和镜像后在线刷入，默认保留配置）
@@ -267,18 +268,18 @@ immortalwrt-<版本号>-<时间戳>-zte-zx279133-star_sg350h-initramfs.itb
 
 **更新 iptv-auth 版本**：用新 `.ipk` 替换 `prebuilt/` 下的原始包 → 解包覆盖 `prebuilt/iptv-auth/files/` → 同步 `Makefile` 的 `PKG_VERSION` / `PKG_RELEASE`（postinst 有变更时一并移植）。
 
-### 预编译插件：VirtualHere USB Server（`prebuilt/vhusbd`）
+### 预编译插件：VirtualHere USB Server（`prebuilt/luci-app-virtualhere`）
 
-[VirtualHere](https://www.virtualhere.com) 官方闭源服务端，取其 arm64 cortex-a53 构建（`vhusbdarm64a53`，静态链接、无 musl/glibc 依赖），原样编入固件，不做修改：
+用户提供 ipk 重打包（dwj_packages 的 `luci-app-virtualhere` 2.0.2-20210917，aarch64_cortex-a53），不使用 virtualhere.com 官网下载的服务端；内容原样编入，不做修改：
 
-- 官网下载文件无版本号，包版本记为下载日期（`20261231-r1`）
-- 布局：真实二进制在 `/etc/vhusbd/vhusbd`，`/usr/sbin/vhusbd` 为转发壳；`config.ini` 首次运行自动生成于 `/etc/vhusbd/`，随 `/etc` 一起被 sysupgrade 保留
-- 服务：procd 守护（`/etc/init.d/vhusbd`，默认开机自启），首刷初始化走 `files/etc/uci-defaults/vhusbd-setup`
-- 许可：1 台 USB 设备内免费，更多设备需在 virtualhere.com 购买许可证；客户端（Windows/macOS/Linux）在官网下载
-- 客户端连接路由器 IP 即可使用；无 USB 口机型（如部分光猫）编入也无害，只是无设备可共享
-- USB 内核栈（`kmod-usb-*`）为本目标默认特性（`FEATURES+=usb`、默认包含 `kmod-usb-storage`），无需额外依赖
+- 留档：`prebuilt/luci-app-virtualhere_2.0.2_aarch64_cortex-a53.ipk`
+- 内容：`/usr/bin/vhusbd` 服务二进制 + `act` / `acthelper` 激活辅助（检测到 Invalid License 时调用）+ LuCI `vhusbd` 界面 + `/etc/init.d/vhusbd` init 脚本（服务端口 7575，`ExtAccess=1` 时自动放行 WAN）
+- 配置：`/etc/config/vhusbd`（`enabled` / `ExtAccess`），`vhusbdconfig` 运行时文件位于 `/etc/config/` 下随 `/etc` 被 sysupgrade 保留
+- 首刷初始化：`uci-defaults/luci-vhusbd` 注册 ucitrack；真机安装/升级走 Makefile postinst（chmod + enable + restart）
+- 许可：以 `acthelper` 辅助激活；客户端在各平台官网下载，连接路由器 IP:7575 即可
+- USB 内核栈（`kmod-usb-*`）为本目标默认特性（`FEATURES+=usb`、默认包含 `kmod-usb-storage`），无需额外依赖；无 USB 口机型编入无害，只是无设备可共享
 
-**更新版本**：官网重新下载对应 arch 的二进制 → 覆盖 `prebuilt/vhusbd/files/etc/vhusbd/vhusbd` → 同步 `Makefile` 的 `PKG_VERSION`。
+**更新版本**：替换 `prebuilt/` 下的留档 ipk → 解包覆盖 `prebuilt/luci-app-virtualhere/files/` → 同步 `Makefile` 的 `PKG_VERSION` / `PKG_RELEASE`。
 
 ### 预编译插件：Prism-RS（`pig`）
 
