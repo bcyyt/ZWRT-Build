@@ -241,7 +241,7 @@ immortalwrt-<版本号>-<时间戳>-zte-zx279133-star_sg350h-initramfs.itb
 
 - **ZTE 光猫（机型默认）**：`luci-app-zte-pon`、`luci-app-zte-sqm`、`npu-qos`、`sqm-npu-policy`（NPU 硬件整形，Smart SQM v4，含 USB WAN 自动选择与热插拔）、`zte-pon-tools`、`zte-core`
 - **ZTE 专用功能**：`luci-app-zte-oc`（ZX279133 / ZX279132 NPU / CCI / NPPT 频率控制，带 20 秒确认与自动回滚）、`luci-app-zmesh`（EasyMesh 管理，配合上游 `zte-meshd`）
-- **代理 / 网关**：daed（`daed` + `luci-app-daed`，eBPF 透明代理，来自上游 packages/luci feed）
+- **代理 / 网关**：无（dae/daed 系 eBPF 代理在本目标不可用：`BPF_DEPENDS` 需 LLVM BPF 工具链未选定，且 ZX279133 内核未启用 `CONFIG_DEBUG_INFO_BTF`，eBPF 数据面无内核支持；如需代理请选 `luci-app-homeproxy` / `luci-app-nikki` / `luci-app-passwall2` 等纯用户态方案，在 `plugins.conf` 取消注释即可）
 - **内网穿透 / 远程访问**：Lucky（`lucky` + `luci-app-lucky`，反代/穿透/DDNS 一体化，来自 `packages.extra.conf`）、SakuraFrp 启动器（`luci-app-natfrp`，官方 CDN ipk 重打包，详见下文「预编译插件」）
 - **IPTV 认证/直播**：`iptv-auth`（2.3.81-r17 aarch64 预编译：组播认证 + M3U/EPG + rtp2httpd 直播代理 + 回看 + STB 抓号 + OTA，详见下文「预编译插件」）
 - **USB over IP**：`luci-app-virtualhere`（VirtualHere USB Server + LuCI 界面 + act/acthelper，详见下文「预编译插件」）
