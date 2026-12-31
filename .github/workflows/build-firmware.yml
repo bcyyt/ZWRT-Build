@@ -432,16 +432,22 @@ jobs:
           set -euo pipefail
           cd "$BUILD_DIR/repo"
           # CONFIG_CCACHE 依赖 CONFIG_DEVEL，两行必须同时写入，否则 make defconfig 会静默清掉 CCACHE
+          # G7615 moved to the zx279132 SUBTARGET in the 2026-12-31 upstream
+          # restructure (next -> master); map each device to its SUBTARGET here.
+          SUBT=zx279133
+          case "$DEVICE" in
+            zte_g7615|zte_g7615-nowifi) SUBT=zx279132 ;;
+          esac
           cat > .config <<EOF
           CONFIG_TARGET_zte=y
-          CONFIG_TARGET_zte_zx279133=y
-          CONFIG_TARGET_zte_zx279133_DEVICE_${DEVICE}=y
+          CONFIG_TARGET_zte_${SUBT}=y
+          CONFIG_TARGET_zte_${SUBT}_DEVICE_${DEVICE}=y
           CONFIG_LUCI_LANG_zh_Hans=y
           CONFIG_DEVEL=y
           CONFIG_CCACHE=y
           EOF
           make defconfig
-          grep -q "^CONFIG_TARGET_zte_zx279133_DEVICE_${DEVICE}=y" .config \
+          grep -q "^CONFIG_TARGET_zte_${SUBT}_DEVICE_${DEVICE}=y" .config \
             || { echo "::error::机型 ${DEVICE} 未生效：名称拼错，或当前源码还没有这个机型（先 Sync fork）"; exit 1; }
           echo "[OK] 机型: ${DEVICE}，默认包 $(grep -c '^CONFIG_PACKAGE_.*=y' .config) 个"
 
