@@ -1,5 +1,6 @@
 name: Build Firmware
 
+# vhusbd note: re-register trigger for fork enablement
 on:
   # 定时自动编译：每天两次（北京时间 09:07 / 21:07）
   #   timezone 用 IANA 时区名，cron 按该时区解释（GitHub 已支持，不要再换算成 UTC）
