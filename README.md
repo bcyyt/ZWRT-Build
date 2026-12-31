@@ -33,8 +33,7 @@ ZWRT-Build/
 ├── packages.extra.conf                     # 上游没有、需要从 GitHub 拉源码的包
 ├── feeds.extra.conf                        # 可选：额外 feed
 ├── files/                                  # 可选：覆盖到固件根目录的文件
-├── patches/                               # 可选：拉取上游源码后、feeds 安装前应用的 unified diff
-│   └── 0001-nnp-epon-llid0-gem0.patch      #   nnp 驱动：EPON LLID 0 修复（见 fxfall/ZWRT#825）
+├── patches/                               # 可选：拉取上游源码后、feeds 安装前应用的 unified diff（当前为空，见下文说明）
 ├── prebuilt/                               # 预编译包：原始 APK + 解包后的本地包
 │   ├── luci-app-natfrp_3.1.9_arm64.ipk     #   SakuraFrp 启动器原始 ipk（留档/更新来源）
 │   │                                       #   luci-app-natfrp/：本地包（Makefile + files/，编进固件）
@@ -292,7 +291,7 @@ immortalwrt-<版本号>-<时间戳>-zte-zx279133-star_sg350h-initramfs.itb
 - 无法应用（上游已修复或上下文变化）：打 `::warning` 跳过，不阻断构建 —— 上游同步了修复后可删除补丁
 - 无 patches/ 目录或为空：步骤静默跳过
 
-**当前补丁**：`0001-nnp-epon-llid0-gem0.patch` —— 上游 7b7ee25c vendor nnp 驱动时在 `nnp_compile_sdt4_nh()` 带入了 `pon_gem_id == 0U` 误杀校验（上游 issue [fxfall/ZWRT#825](https://github.com/fxfall/ZWRT/issues/825)）：10G-EPON 下 ONU 落在 LLID index 0 时 gem/llid 字段合法为 0，却被拒 -EINVAL，导致所有 WiFi→PON 流硬件卸载失败（hw=0）。修复：去掉该条校验（ITU-PON 的 gem 0 已在 `nnp_pon_resolve_offload_uplink()` 用 -EAGAIN 拦截，此处不重复拒绝）。上游合并官方修复后此补丁会自动跳过，届时可删除。
+**当前状态：无补丁（2026-12-31 移除）**。此前曾用 `0001-nnp-epon-llid0-gem0.patch` 去掉 `nnp_compile_sdt4_nh()` 里的 `pon_gem_id == 0U` 校验（上游 issue [fxfall/ZWRT#825](https://github.com/fxfall/ZWRT/issues/825)，10G-EPON LLID 0 误杀 NPU 卸载）。实机验证结果：ZX279132（G7615）上卸载虽然能进硬件，但 TCP/UDP 流黑洞（ping IP 通、网页打不开）——该修复仅在 issue 报告者的 ZX279133 上验证过，132 的 PON 封装路径不一样，直接去掉校验不成立。已回退等待上游官方修复（上游合并后无需任何动作，如需临时重试可从 git 历史找回补丁文件放入 `patches/`）。
 
 ### 预编译插件：SakuraFrp 启动器（`prebuilt/luci-app-natfrp`）
 
